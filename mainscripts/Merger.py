@@ -17,6 +17,31 @@ from facelib import FaceEnhancer, FaceType, LandmarksProcessor, XSegNet
 from merger import FrameInfo, InteractiveMergerSubprocessor, MergerConfig
 
 
+MERGER_STATUS_SUCCESS = 0
+MERGER_STATUS_FAILURE = 1
+MERGER_STATUS_PAUSED = 2
+MERGER_STATUS_INTERRUPTED = 130
+
+
+class _MergerValidationError(Exception):
+    pass
+
+
+def _terminate_merger_workers(merger):
+    if merger is None:
+        return
+
+    for cli in getattr(merger, 'clis', ()):
+        try:
+            if cli.p.is_alive():
+                cli.kill()
+            else:
+                cli.p.join()
+        except Exception:
+            io.log_err('Error while terminating Merger worker:\n' +
+                       traceback.format_exc())
+
+
 def main (model_class_name=None,
           saved_models_path=None,
           training_data_src_path=None,
@@ -29,20 +54,26 @@ def main (model_class_name=None,
           cpu_only=None):
     io.log_info ("Running merger.\r\n")
 
+    model = None
+    merger = None
+    status = MERGER_STATUS_FAILURE
     try:
-        if not input_path.exists():
-            io.log_err('Input directory not found. Please ensure it exists.')
-            return
+        if input_path is None or not input_path.exists():
+            raise _MergerValidationError(
+                'Input directory not found. Please ensure it exists.')
 
-        if not output_path.exists():
-            output_path.mkdir(parents=True, exist_ok=True)
+        if saved_models_path is None or not saved_models_path.exists():
+            raise _MergerValidationError(
+                'Model directory not found. Please ensure it exists.')
 
-        if not output_mask_path.exists():
-            output_mask_path.mkdir(parents=True, exist_ok=True)
+        input_path_image_paths = pathex.get_image_paths(input_path)
+        if len(input_path_image_paths) == 0:
+            raise _MergerValidationError(
+                'No frames to merge in input directory.')
 
-        if not saved_models_path.exists():
-            io.log_err('Model directory not found. Please ensure it exists.')
-            return
+        if output_path is None or output_mask_path is None:
+            raise _MergerValidationError(
+                'Output and output-mask directories are required.')
 
         # Initialize model
         import models
@@ -53,6 +84,11 @@ def main (model_class_name=None,
                                                       cpu_only=cpu_only)
 
         predictor_func, predictor_input_shape, cfg = model.get_MergerConfig()
+
+        if (cfg.type == MergerConfig.TYPE_MASKED and
+                (aligned_path is None or not aligned_path.exists())):
+            raise _MergerValidationError(
+                'Aligned directory not found. Please ensure it exists.')
 
         # Preparing MP functions
         predictor_func = MPFunc(predictor_func)
@@ -79,17 +115,11 @@ def main (model_class_name=None,
         subprocess_count = io.input_int("Number of workers?", max(8, multiprocessing.cpu_count()), 
                                         valid_range=[1, multiprocessing.cpu_count()], help_message="Specify the number of threads to process. A low value may affect performance. A high value may result in memory error. The value may not be greater than CPU cores." )
 
-        input_path_image_paths = pathex.get_image_paths(input_path)
-
         if cfg.type == MergerConfig.TYPE_MASKED:
-            if not aligned_path.exists():
-                io.log_err('Aligned directory not found. Please ensure it exists.')
-                return
-
             packed_samples = None
             try:
                 packed_samples = samplelib.PackedFaceset.load(aligned_path)
-            except:
+            except Exception:
                 io.log_err(f"Error occured while loading samplelib.PackedFaceset.load {str(aligned_path)}, {traceback.format_exc()}")
 
 
@@ -128,6 +158,10 @@ def main (model_class_name=None,
 
                 if len(alignments_ar) > 1:
                     multiple_faces_detected = True
+
+            if len(alignments) == 0:
+                raise _MergerValidationError(
+                    'No valid aligned faces were found in aligned directory.')
 
             if multiple_faces_detected:
                 io.log_info ("")
@@ -190,31 +224,63 @@ def main (model_class_name=None,
 
 
         if len(frames) == 0:
-            io.log_info ("No frames to merge in input_dir.")
+            raise _MergerValidationError(
+                'No frames to merge in input directory.')
+
+        output_path.mkdir(parents=True, exist_ok=True)
+        output_mask_path.mkdir(parents=True, exist_ok=True)
+
+        merger = InteractiveMergerSubprocessor (
+                    is_interactive         = is_interactive,
+                    merger_session_filepath = model.get_strpath_storage_for_file('merger_session.dat'),
+                    predictor_func         = predictor_func,
+                    predictor_input_shape  = predictor_input_shape,
+                    face_enhancer_func     = face_enhancer_func,
+                    xseg_256_extract_func = xseg_256_extract_func,
+                    merger_config          = cfg,
+                    frames                 = frames,
+                    frames_root_path       = input_path,
+                    output_path            = output_path,
+                    output_mask_path       = output_mask_path,
+                    model_iter             = model.get_iter(),
+                    subprocess_count       = subprocess_count,
+                )
+        worker_status = merger.run()
+        valid_worker_statuses = (MERGER_STATUS_SUCCESS, MERGER_STATUS_FAILURE)
+        if (type(worker_status) is not int or
+                worker_status not in valid_worker_statuses or
+                worker_status == MERGER_STATUS_FAILURE):
+            status = MERGER_STATUS_FAILURE
+        elif (is_interactive and merger.is_interactive_quitting and
+              len(merger.frames_idxs) != 0):
+            status = MERGER_STATUS_PAUSED
         else:
-            if False:
-                pass
-            else:
-                InteractiveMergerSubprocessor (
-                            is_interactive         = is_interactive,
-                            merger_session_filepath = model.get_strpath_storage_for_file('merger_session.dat'),
-                            predictor_func         = predictor_func,
-                            predictor_input_shape  = predictor_input_shape,
-                            face_enhancer_func     = face_enhancer_func,
-                            xseg_256_extract_func = xseg_256_extract_func,
-                            merger_config          = cfg,
-                            frames                 = frames,
-                            frames_root_path       = input_path,
-                            output_path            = output_path,
-                            output_mask_path       = output_mask_path,
-                            model_iter             = model.get_iter(),
-                            subprocess_count       = subprocess_count,
-                        ).run()
+            status = MERGER_STATUS_SUCCESS
 
-        model.finalize()
+    except _MergerValidationError as e:
+        io.log_err(str(e))
+        status = MERGER_STATUS_FAILURE
+    except KeyboardInterrupt:
+        io.log_err('Merger interrupted.')
+        _terminate_merger_workers(merger)
+        status = MERGER_STATUS_INTERRUPTED
+    except Exception:
+        io.log_err(traceback.format_exc())
+        _terminate_merger_workers(merger)
+        status = MERGER_STATUS_FAILURE
+    finally:
+        if model is not None:
+            try:
+                model.finalize()
+            except KeyboardInterrupt:
+                io.log_err('Merger interrupted during model finalization.')
+                status = MERGER_STATUS_INTERRUPTED
+            except Exception:
+                io.log_err('Error while finalizing Merger model:\n' +
+                           traceback.format_exc())
+                status = MERGER_STATUS_FAILURE
 
-    except Exception as e:
-        print ( traceback.format_exc() )
+    return status
 
 
 """
