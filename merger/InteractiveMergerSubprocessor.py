@@ -163,6 +163,15 @@ class InteractiveMergerSubprocessor(Subprocessor):
 
         self.prefetch_frame_count = self.process_count = subprocess_count
 
+        # Host-side worker lifecycle state.  Subprocessor removes workers that
+        # report an error, but it has no Merger-specific knowledge of whether
+        # required frames remain.  Keep that terminal decision local here.
+        self._merger_clients_initialized = False
+        self._merger_terminal_failure_reason = None
+        self._merger_worker_failure_count = 0
+        self._merger_last_worker_failure_reason = None
+        self._merger_dead_cli_observations = set()
+
         session_data = None
         if self.is_interactive and self.merger_session_filepath.exists():
             io.input_skip_pending()
@@ -270,7 +279,8 @@ class InteractiveMergerSubprocessor(Subprocessor):
         r = [0] if MERGER_DEBUG else range(self.process_count)
 
         for i in r:
-            yield 'CPU%d' % (i), {}, {'device_idx': i,
+            worker_name = 'CPU%d' % (i)
+            yield worker_name, {'worker_name': worker_name}, {'device_idx': i,
                                       'device_name': 'CPU%d' % (i),
                                       'predictor_func': self.predictor_func,
                                       'predictor_input_shape' : self.predictor_input_shape,
@@ -281,6 +291,7 @@ class InteractiveMergerSubprocessor(Subprocessor):
 
     #overridable optional
     def on_clients_initialized(self):
+        self._merger_clients_initialized = True
         io.progress_bar ("Merging", len(self.frames_idxs)+len(self.frames_done_idxs), initial=len(self.frames_done_idxs) )
 
         self.process_remain_frames = not self.is_interactive
@@ -356,9 +367,84 @@ class InteractiveMergerSubprocessor(Subprocessor):
 
             io.log_info ("Session is saved to " + '/'.join (self.merger_session_filepath.parts[-2:]) )
 
+    def _get_merger_frame_counts(self):
+        total_count = len(self.frames)
+        completed_count = sum(1 for frame in self.frames if frame.is_done)
+        return completed_count, total_count - completed_count, total_count
+
+    def _record_merger_worker_failure(self, reason):
+        self._merger_worker_failure_count += 1
+        self._merger_last_worker_failure_reason = reason
+
+    def _reap_unexpectedly_dead_clients(self):
+        """Return work owned by children that exited without a queue error.
+
+        The first dead observation is deferred for one host-loop iteration.
+        This gives Subprocessor's normal queue drain another chance to consume
+        an error/success message that was flushed as the child exited.  A child
+        still present and dead on the next observation has no usable callback,
+        so its in-flight frame is returned exactly once here.
+        """
+        if not self._merger_clients_initialized:
+            return
+
+        observed = self._merger_dead_cli_observations
+        live_cli_ids = {id(cli) for cli in self.clis}
+        observed.intersection_update(live_cli_ids)
+
+        for cli in self.clis[:]:
+            if cli.p.is_alive():
+                observed.discard(id(cli))
+                continue
+
+            cli_id = id(cli)
+            if cli_id not in observed:
+                observed.add(cli_id)
+                continue
+
+            exit_code = cli.p.exitcode
+            worker_name = cli.host_dict.get('worker_name', cli.name)
+            reason = (f"Merger worker {worker_name} exited without a status "
+                      f"message (exit code {exit_code}).")
+
+            if cli.state == 1 and cli.sent_data is not None:
+                cli.host_dict['_merger_worker_failure_reason'] = reason
+                sent_data = cli.sent_data
+                cli.sent_data = None
+                self.on_data_return(cli.host_dict, sent_data)
+            else:
+                self._record_merger_worker_failure(reason)
+
+            cli.p.join()
+            observed.discard(cli_id)
+            if cli in self.clis:
+                self.clis.remove(cli)
+
+    def _check_merger_terminal_worker_failure(self):
+        if not self._merger_clients_initialized or len(self.clis) != 0:
+            return False
+
+        completed_count, remaining_count, total_count = self._get_merger_frame_counts()
+        if remaining_count == 0:
+            return False
+
+        if self._merger_terminal_failure_reason is None:
+            reason = ("No viable Merger workers remain: "
+                      f"{completed_count}/{total_count} frames completed; "
+                      f"{remaining_count} remain unfinished.")
+            if self._merger_last_worker_failure_reason is not None:
+                reason += " Last worker failure: " + self._merger_last_worker_failure_reason
+            self._merger_terminal_failure_reason = reason
+            io.log_err(reason)
+        return True
+
     #override
     def on_tick(self):
         io.process_messages()
+
+        self._reap_unexpectedly_dead_clients()
+        if self._check_merger_terminal_worker_failure():
+            return True
 
         go_prev_frame = False
         go_first_frame = False
@@ -536,6 +622,15 @@ class InteractiveMergerSubprocessor(Subprocessor):
 
     #override
     def on_data_return (self, host_dict, pf):
+        worker_name = host_dict.get('worker_name', 'unknown')
+        reason = host_dict.pop('_merger_worker_failure_reason', None)
+        if reason is None:
+            frame_name = pf.frame_info.filepath.name if pf is not None else 'unknown frame'
+            reason = f"Merger worker {worker_name} failed while processing {frame_name}."
+        self._record_merger_worker_failure(reason)
+
+        if pf is None:
+            return
         frame = self.frames[pf.idx]
         frame.is_done = False
         frame.is_processing = False
@@ -571,4 +666,4 @@ class InteractiveMergerSubprocessor(Subprocessor):
 
     #override
     def get_result(self):
-        return 0
+        return 1 if self._merger_terminal_failure_reason is not None else 0
