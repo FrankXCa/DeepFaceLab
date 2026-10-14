@@ -66,6 +66,27 @@ class SubprocessGenerator(object):
                 # it can wedge the host's queue feeder thread on a
                 # write to a dead reader and hang the host's
                 # interpreter shutdown)
+                #
+                # CANDIDATE: the child must also stop having its own
+                # cs_queue feeder thread joined during interpreter
+                # finalization. Any batch this worker prefetched after
+                # the host stopped reading can never be consumed, and
+                # on Windows the pipe buffer is far smaller than a
+                # sample batch, so the feeder stays blocked in
+                # send_bytes(). Returning from this loop is not the end
+                # of the child: BaseProcess._bootstrap() calls
+                # util._exit_function(), whose finalizer pass joins
+                # that feeder thread - the queue join finalizer is
+                # registered with exitpriority=-5 (queues.py:200-204)
+                # and runs in the last pass (util.py:363) - so the
+                # child cannot finish exiting. The host's bounded wait
+                # expires and it calls
+                # terminate() for every worker. Cancelling the join
+                # here - and only here - lets the child exit on its
+                # own. Ordinary generation and natural exhaustion are
+                # untouched: on those paths every queued item is still
+                # flushed and the host still reads it.
+                self.cs_queue.cancel_join_thread()
                 return
             self.prefetch += 1
 
