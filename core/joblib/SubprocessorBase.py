@@ -174,6 +174,25 @@ class Subprocessor(object):
                     self.clis.remove(cli)
                     break
 
+            # A child that exits before sending 'init_ok' or an
+            # initialization 'error' would leave the host waiting forever:
+            # the queue looks empty, but an empty queue does not prove no
+            # message was ever sent (queue delivery and process exit race).
+            # So dead-child classification is done only after the queue
+            # drain above and only on a definitively dead child.  The
+            # failure is handled like an initialization error: the client is
+            # removed, the already-dead child is reaped, and it is never
+            # re-terminated.
+            if cli.state == 1 and cli in self.clis and not cli.p.is_alive():
+                io.log_err(f'Error while subprocess initialization: '
+                           f'client "{cli.name}" (pid {cli.p.pid}) exited '
+                           f'before initialization completed '
+                           f'(exit code {cli.p.exitcode})')
+                if cli.p.is_alive():
+                    cli.p.terminate()
+                cli.p.join()
+                self.clis.remove(cli)
+
         #getting info about name of subprocesses, host and client dicts, and spawning them
         for name, host_dict, client_dict in self.process_info_generator():
             try:
@@ -189,7 +208,10 @@ class Subprocessor(object):
                 if self.initialize_subprocesses_in_serial:
                     while True:
                         cli_init_dispatcher(cli)
-                        if cli.state == 0:
+                        # A client removed during initialization (explicit
+                        # error, or a child that exited before completing
+                        # initialization) can never reach state 0.
+                        if cli.state == 0 or cli not in self.clis:
                             break
                         io.process_messages(0.005)
             except:
