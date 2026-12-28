@@ -131,6 +131,12 @@ class PackedFaceset():
             # Legacy v1 writers used an absolute terminal offset.
             size = samples_dat_path.stat().st_size
             if offsets[-1] == size:
+                # A truncated relative-offset file can look like a legacy one.
+                if samples and Path(samples[-1].filename).suffix.lower() in (".jpg", ".jpeg"):
+                    with samples_dat_path.open("rb") as packed:
+                        packed.seek(-2, 2)
+                        if packed.read(2) != b"\xff\xd9":
+                            raise ValueError("Incomplete or invalid faceset.pak. No files were unpacked.")
                 offsets[-1] -= data_start_offset
             if (offsets[0] != 0 or offsets[-1] != size - data_start_offset
                     or any(end <= start for start, end in zip(offsets, offsets[1:]))):
