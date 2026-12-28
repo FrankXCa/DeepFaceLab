@@ -1973,7 +1973,7 @@ Examples: df, liae, df-d, df-ud, liae-ud, ...
 
         wrapper = _DFMWrapper(self)
         example = torch.zeros(1, self.resolution, self.resolution, 3,
-                              dtype=torch.float32)
+                              dtype=torch.float32, device=next(wrapper.parameters()).device)
 
         torch.onnx.export(
             wrapper, (example,),

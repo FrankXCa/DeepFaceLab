@@ -1302,11 +1302,11 @@ class AMPModel(ModelBase):
 
         wrapper = _DFMWrapper(self)
         example_face = torch.zeros(1, self.resolution, self.resolution, 3,
-                                   dtype=torch.float32)
+                                   dtype=torch.float32, device=next(wrapper.parameters()).device)
         # the morph example value is irrelevant to the graph shape
         # (all mask ops are data-dependent — no Python control flow
         # over k); any value traces the same graph
-        example_morph = torch.tensor([1.0], dtype=torch.float32)
+        example_morph = example_face.new_tensor([1.0])
 
         torch.onnx.export(
             wrapper, (example_face, example_morph),

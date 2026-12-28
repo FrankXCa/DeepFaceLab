@@ -478,7 +478,7 @@ class XSegModel(ModelBase):
 
         wrapper = _OnnxWrapper(self.model.model)
         example = torch.zeros(1, self.resolution, self.resolution, 3,
-                              dtype=nn.floatx)
+                              dtype=nn.floatx, device=next(wrapper.parameters()).device)
 
         torch.onnx.export(
             wrapper, (example,),
