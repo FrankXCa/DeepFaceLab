@@ -330,8 +330,16 @@ if __name__ == "__main__":
 
     def process_xsegeditor(arguments):
         osex.set_process_lowest_prio()
-        from XSegEditor import XSegEditor
         global exit_code
+        try:
+            from XSegEditor import XSegEditor
+        except ModuleNotFoundError as error:
+            if error.name != 'PyQt5':
+                raise
+            print('XSeg Editor requires PyQt5. Select a compatible GUI runtime '
+                  '(for example, cpu-gui) and rerun.', file=sys.stderr)
+            exit_code = 1
+            return
         exit_code = XSegEditor.start (Path(arguments.input_dir))
         
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
