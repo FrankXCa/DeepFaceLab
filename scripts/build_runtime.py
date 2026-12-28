@@ -2232,6 +2232,17 @@ def enumerate_tree_distributions(
     return dist_map, duplicates
 
 
+def _runtime_fs_path(path: Path) -> Path:
+    """Keep deep package files visible even when Windows long paths are off."""
+    path = Path(path)
+    if os.name != "nt" or str(path).startswith(("\\\\?\\", "\\\\.\\")):
+        return path
+    absolute = os.path.abspath(path)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
+
+
 def compute_installed_tree_digest(runtime_dir: Path) -> str:
     """Canonical integrity digest over the ACTUAL bytes of every file in the
     (normalized) runtime tree.
@@ -2251,6 +2262,7 @@ def compute_installed_tree_digest(runtime_dir: Path) -> str:
     RECORD's claimed hashes - so editing a RECORD cannot hide a payload
     edit.
     """
+    runtime_dir = _runtime_fs_path(runtime_dir)
     entries: dict[str, str] = {}
     for path in sorted(runtime_dir.rglob("*")):
         if not path.is_file():
@@ -2734,7 +2746,9 @@ def verify_runtime(
       editing a RECORD cannot hide a payload edit, and any planted or
       deleted file changes the digest and the expected ID.
     """
-    runtime_dir = Path(runtime_dir)
+    # Use the same namespace for enumeration, RECORD paths and containment.
+    # The promoted directory name can be much longer than the staging name.
+    runtime_dir = _runtime_fs_path(runtime_dir)
     manifest_path = runtime_dir / MANIFEST_NAME
     if not manifest_path.is_file():
         return [Check("manifest", "MISSING_MANIFEST", MANIFEST_NAME)]
@@ -3163,7 +3177,7 @@ def run_build(ctx: BuildContext) -> BuildResult:
     runtime_id = ""
 
     versions_dir = ctx.runtime_root / VERSIONS_DIRNAME
-    staging_root = ctx.runtime_root / STAGING_DIRNAME
+    staging_root = _runtime_fs_path(ctx.runtime_root / STAGING_DIRNAME)
 
     setup_lock = SetupActivationLock(ctx.runtime_root, ctx.lock_timeout).acquire()
     staging_dir = None
@@ -3250,7 +3264,7 @@ def run_build(ctx: BuildContext) -> BuildResult:
                 staged_python,
                 Path(req_handle.name),
                 staging_dir,
-                ctx.runtime_root / STAGING_DIRNAME / "pip-cache",
+                staging_root / "pip-cache",
             )
         finally:
             try:
