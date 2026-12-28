@@ -159,10 +159,11 @@ class DFLJPG(object):
 
     def save(self):
         try:
+            data = self.dump()
             with open(self.filename, "wb") as f:
-                f.write ( self.dump() )
-        except:
-            raise Exception( f'cannot save {self.filename}' )
+                f.write(data)
+        except Exception as exc:
+            raise Exception(f'cannot save {self.filename}') from exc
 
     def dump(self):
         data = b""
