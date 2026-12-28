@@ -33,7 +33,8 @@ rem     application exit code is returned unchanged.
 rem
 rem Exit codes: the application exit code is propagated; 1 = the selected
 rem runtime (or its bundled interpreter / the repository bootstrap) is
-rem missing; 2 = the active-runtime selector is missing or malformed.
+rem missing; 2 = the active-runtime selector is missing, malformed, or could
+rem not be validated safely.
 rem ============================================================================
 setlocal
 
@@ -82,10 +83,12 @@ rem     reads the size without touching the content): 64 = a bare
 rem     64-hex line, 65 = 64-hex + LF (the Commit-2 selector writer
 rem     format), 66 = 64-hex + CRLF; anything else is malformed before
 rem     a single content byte is examined;
-rem (3) it holds exactly ONE logical line (`find /c /v ""`): a second
+rem (3) `find /c /v ""` executes successfully and the file holds exactly
+rem     ONE logical line: a second
 rem     line - useful or empty - makes the selector malformed, so a
 rem     valid second line can never rescue a malformed first line;
-rem (4) no line of the file contains a character outside 0-9a-f
+rem (4) `findstr` executes successfully and no line of the file contains a
+rem     character outside 0-9a-f
 rem     (`findstr /R /C:"[^0-9abcdef]"`): the class must be an explicit
 rem     CHARACTER LIST, not a range - on this cmd build a range class such
 rem     as [a-f] matches case-insensitively (so [^0-9a-f] would let
@@ -108,23 +111,27 @@ rem No helper file, no temp file, no CALL, no delayed expansion: the
 rem normal launch is filesystem-read-only.
 if not exist "runtime\active-runtime.txt" goto :dfl-no-selector
 for %%F in (runtime\active-runtime.txt) do set "DFL_SELSZ=%%~zF"
-if not "%DFL_SELSZ%"=="64" if not "%DFL_SELSZ%"=="65" if not "%DFL_SELSZ%"=="66" goto :dfl-bad-selector
+if not "%DFL_SELSZ%"=="64" if not "%DFL_SELSZ%"=="65" if not "%DFL_SELSZ%"=="66" goto :dfl-selector-invalid-size
 set "DFL_SELLINES="
-rem find /c prints "---------- FILE: N" for a single file argument: token 2
-rem after the colon carries the count (possibly with a leading space on this
-rem cmd build); strip spaces before the exact comparison.
-for /f "tokens=2 delims=:" %%N in ('find /c /v "" "runtime\active-runtime.txt" 2^>nul') do set "DFL_SELLINES=%%N"
-if not defined DFL_SELLINES goto :dfl-bad-selector
-set "DFL_SELLINES=%DFL_SELLINES: =%"
-if not "%DFL_SELLINES%"=="1" goto :dfl-bad-selector
+rem Bind the system validator explicitly and feed the selector on stdin, so
+rem find /c emits only the numeric count rather than a localized filename
+rem header. Probe its status separately because for /f does not expose the
+rem nested command's exit code. The outer escaped quotes preserve the quoted
+rem executable path when for /f starts its nested cmd.exe.
+"%SystemRoot%\System32\find.exe" /c /v "" < "runtime\active-runtime.txt" >nul 2>nul
+if errorlevel 1 goto :dfl-selector-find-failed
+for /f "delims=" %%N in ('^""%SystemRoot%\System32\find.exe" /c /v "" ^< "runtime\active-runtime.txt" 2^>nul^"') do set "DFL_SELLINES=%%N"
+if not defined DFL_SELLINES goto :dfl-selector-line-count-unknown
+if not "%DFL_SELLINES%"=="1" goto :dfl-selector-invalid-line-count
 findstr /R /C:"[^0-9abcdef]" "runtime\active-runtime.txt" >nul 2>nul
-if not errorlevel 1 goto :dfl-bad-selector
+if errorlevel 2 goto :dfl-selector-findstr-failed
+if not errorlevel 1 goto :dfl-selector-invalid-character
 rem -- the file is now proven to be one line of pure lowercase hex --
 set "DFL_ID="
 for /f "delims=" %%L in (runtime\active-runtime.txt) do set "DFL_ID=%%L"
-if not defined DFL_ID goto :dfl-bad-selector
-if "%DFL_ID:~63,1%"=="" goto :dfl-bad-selector
-if not "%DFL_ID:~64,1%"=="" goto :dfl-bad-selector
+if not defined DFL_ID goto :dfl-selector-capture-failed
+if "%DFL_ID:~63,1%"=="" goto :dfl-selector-invalid-id-length
+if not "%DFL_ID:~64,1%"=="" goto :dfl-selector-invalid-id-length
 
 rem ---- the selected version must live under runtime\versions (the 64-hex
 rem grammar structurally contains no separator, so no path traversal is
@@ -143,11 +150,39 @@ if not exist "scripts\runtime_entry.py" goto :dfl-no-entry
 exit /b %ERRORLEVEL%
 
 :dfl-no-selector
-echo dfl: no active runtime selected: runtime\active-runtime.txt is missing. Run launchers\dfl-setup-runtime.bat ^<variant^> to build and activate a runtime first. >&2
+echo dfl: [DFL_SELECTOR_MISSING] no active runtime selected: runtime\active-runtime.txt is missing. Run launchers\dfl-setup-runtime.bat ^<variant^> to build and activate a runtime first. >&2
 exit /b 2
 
-:dfl-bad-selector
-echo dfl: active-runtime.txt holds an invalid runtime id (expected exactly 64 lowercase hex characters on its single line). Do not edit it by hand; run launchers\dfl-setup-runtime.bat to activate a verified runtime. >&2
+:dfl-selector-invalid-size
+echo dfl: [DFL_SELECTOR_INVALID_SIZE] active-runtime.txt must contain exactly 64, 65, or 66 bytes. >&2
+exit /b 2
+
+:dfl-selector-find-failed
+echo dfl: [DFL_SELECTOR_FIND_FAILED] the external line-count validator failed; selector validity is unknown. >&2
+exit /b 2
+
+:dfl-selector-line-count-unknown
+echo dfl: [DFL_SELECTOR_LINE_COUNT_UNKNOWN] the line-count validator produced no parseable count; selector validity is unknown. >&2
+exit /b 2
+
+:dfl-selector-invalid-line-count
+echo dfl: [DFL_SELECTOR_INVALID_LINE_COUNT] active-runtime.txt must contain exactly one logical line. >&2
+exit /b 2
+
+:dfl-selector-findstr-failed
+echo dfl: [DFL_SELECTOR_FINDSTR_FAILED] the external character-set validator failed; selector validity is unknown. >&2
+exit /b 2
+
+:dfl-selector-invalid-character
+echo dfl: [DFL_SELECTOR_INVALID_CHARACTER] active-runtime.txt must contain only lowercase hexadecimal characters 0-9 and a-f. >&2
+exit /b 2
+
+:dfl-selector-capture-failed
+echo dfl: [DFL_SELECTOR_CAPTURE_FAILED] the validated runtime id could not be captured; selector validity is unknown. >&2
+exit /b 2
+
+:dfl-selector-invalid-id-length
+echo dfl: [DFL_SELECTOR_INVALID_ID_LENGTH] active-runtime.txt must contain exactly 64 logical runtime-id characters. >&2
 exit /b 2
 
 :dfl-no-runtime
