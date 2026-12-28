@@ -194,6 +194,7 @@ from samplelib import *
 
 
 class AMPModel(ModelBase):
+    optional_backup_pairs = (('GAN.npy', 'GAN_opt.npy'),)
 
     #override
     def on_initialize_options(self):

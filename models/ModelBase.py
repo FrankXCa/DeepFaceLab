@@ -73,6 +73,8 @@ class PretrainingDataError(ValueError):
 
 
 class ModelBase(object):
+    optional_backup_pairs = ()
+
     def __init__(self, is_training=False,
                        is_exporting=False,
                        saved_models_path=None,
@@ -576,14 +578,27 @@ class ModelBase(object):
                 self.autobackup_start_time += self.autobackup_hour*3600
                 self.create_backup()
 
+    def get_backup_paths(self):
+        # B copies the last saved state. A newly enabled discriminator may
+        # still be unsaved, and a disabled one can have weights to resume.
+        names = {filename for _, filename in self.get_model_filename_list()}
+        for pair in self.optional_backup_pairs:
+            if any(Path(self.get_strpath_storage_for_file(f)).exists() for f in pair):
+                names.update(pair)
+            else:
+                names.difference_update(pair)
+        return [Path(self.get_strpath_storage_for_file(f)) for f in sorted(names)]
+
     def create_backup(self):
         io.log_info ("Creating backup...", end='\r')
 
-        if not self.autobackups_path.exists():
-            self.autobackups_path.mkdir(exist_ok=True)
-
-        bckp_filename_list = [ self.get_strpath_storage_for_file(filename) for _, filename in self.get_model_filename_list() ]
-        bckp_filename_list += [ str(self.get_summary_path()), str(self.model_data_path) ]
+        files = self.get_backup_paths()
+        files.extend([Path(self.get_summary_path()), self.model_data_path])
+        for path in files:
+            if not path.is_file():
+                io.log_err(f"Backup skipped. Missing saved file: {path.name}")
+                return
+        self.autobackups_path.mkdir(exist_ok=True)
 
         for i in range(24,0,-1):
             idx_str = '%.2d' % i
@@ -601,17 +616,17 @@ class ModelBase(object):
 
             if i == 1:
                 idx_backup_path.mkdir(exist_ok=True)
-                for filename in bckp_filename_list:
-                    shutil.copy ( str(filename), str(idx_backup_path / Path(filename).name) )
+                for path in files:
+                    shutil.copy(path, idx_backup_path / path.name)
 
-                previews = self.get_previews()
-                plist = []
-                for i in range(len(previews)):
-                    name, bgr = previews[i]
-                    plist += [ (bgr, idx_backup_path / ( ('preview_%s.jpg') % (name))  )  ]
-
-                if len(plist) != 0:
-                    self.get_preview_history_writer().post(plist, self.loss_history, self.iter)
+                # Finish the backup before another B rotates this slot or
+                # the trainer exits. Regular preview history stays async.
+                previews = [(bgr, idx_backup_path / f'preview_{name}.jpg')
+                            for name, bgr in self.get_previews()]
+                try:
+                    PreviewHistoryWriter.write(previews, self.loss_history, self.iter)
+                except (OSError, cv2.error) as error:
+                    io.log_err(f"Model backed up, but could not write the preview: {error}")
 
     def debug_one_iter(self):
         images = []
@@ -940,36 +955,25 @@ class PreviewHistoryWriter():
         self.p.daemon = True
         self.p.start()
 
+    @staticmethod
+    def write(plist, loss_history, iteration):
+        graphs = {}
+        for preview, filepath in plist:
+            width, channels = preview.shape[1:]
+            key = (width, channels)
+            if key not in graphs:
+                graphs[key] = ModelBase.get_loss_history_preview(loss_history, iteration, width, channels)
+            img = (np.concatenate([graphs[key], preview], axis=0) * 255).astype(np.uint8)
+            filepath = Path(filepath)
+            filepath.parent.mkdir(parents=True, exist_ok=True)
+            cv2_imwrite(filepath, img)
+
     def process(self, sq):
         while True:
-            closed = False
-            while not sq.empty():
-                item = sq.get()
-                if item is None:
-                    # the host's close() sentinel: finish this
-                    # item's drain and exit the writer process
-                    closed = True
-                    break
-                plist, loss_history, iter = item
-
-                preview_lh_cache = {}
-                for preview, filepath in plist:
-                    filepath = Path(filepath)
-                    i = (preview.shape[1], preview.shape[2])
-
-                    preview_lh = preview_lh_cache.get(i, None)
-                    if preview_lh is None:
-                        preview_lh = ModelBase.get_loss_history_preview(loss_history, iter, preview.shape[1], preview.shape[2])
-                        preview_lh_cache[i] = preview_lh
-
-                    img = (np.concatenate ( [preview_lh, preview], axis=0 ) * 255).astype(np.uint8)
-
-                    filepath.parent.mkdir(parents=True, exist_ok=True)
-                    cv2_imwrite (filepath, img )
-
-            if closed:
-                break
-            time.sleep(0.01)
+            item = sq.get()
+            if item is None:
+                return
+            self.write(*item)
 
     def post(self, plist, loss_history, iter):
         self.sq.put ( (plist, loss_history, iter) )

@@ -184,6 +184,8 @@ from samplelib import *
 
 
 class SAEHDModel(ModelBase):
+    optional_backup_pairs = (('GAN.npy', 'GAN_opt.npy'),
+                             ('code_discriminator.npy', 'D_code_opt.npy'))
 
     #override
     def on_initialize_options(self):

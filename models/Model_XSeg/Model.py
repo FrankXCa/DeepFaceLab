@@ -368,6 +368,10 @@ class XSegModel(ModelBase):
     def get_model_filename_list(self):
         return self.model.model_filename_list
 
+    def get_backup_paths(self):
+        # XSegNet stores full filenames, including the XSeg_ prefix.
+        return [self.model.weights_file_root / name for _, name in self.get_model_filename_list()]
+
     #override
     def onSave(self):
         self.model.save_weights()
