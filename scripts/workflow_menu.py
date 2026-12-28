@@ -42,7 +42,7 @@ def face_tools(side):
     else:
         tools.extend([
             ("重新自動擷取，再手動補漏", "Re-extract automatically, then fix missed faces", batch("extract-faces-dst-manual-fix")),
-            ("重新擷取標記的影格", "Re-extract marked frames", batch("extract-faces-dst-manual-reextract-debug")),
+            ("手動重擷取已刪除 aligned_debug 預覽圖的影格", "Re-extract frames with deleted aligned_debug previews", batch("extract-faces-dst-manual-reextract-debug")),
             ("開啟偵測結果目錄", "Open detection previews", Path(r"workspace\data_dst\aligned_debug")),
         ])
     return tools
