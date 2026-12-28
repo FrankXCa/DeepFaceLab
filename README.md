@@ -76,7 +76,9 @@ DeepFaceLab.bat xseg editor --input-dir "workspace\data_src\aligned"
 DeepFaceLab.bat facesettool enhance --input-dir "workspace\data_src\aligned"
 ```
 
-[Individual batch files](launchers/) remain available. The fixed training scripts use `--no-preview --silent-start` to resume the most recent model of that type. Initial setup can still prompt. The fixed sorting scripts use histogram sorting. Use the menu for interactive training or a choice of sorting method. To cut a different file, drop it on `launchers\cut-video.bat`.
+[Individual batch files](launchers/) remain available. The fixed training scripts use `--no-preview --silent-start` to resume the most recent model of that type. Initial setup can still prompt. With preview disabled, training saves and exits at the target iteration. Press `Ctrl+C` to save and stop earlier. If the model has already reached its target, raise **Target iteration** or set it to `0` for unlimited training.
+
+The fixed sorting scripts use histogram sorting. Use the menu for interactive training or a choice of sorting method. To cut a different file, drop it on `launchers\cut-video.bat`.
 
 Use `--non-interactive --worker-count 1` to skip the interactive merge window and use one worker. The console can still prompt for the model, device and merge settings. Give the input frames, output images and output masks distinct directories. Basic masked merging leaves super-resolution off. Enabling it uses FaceEnhancer.
 

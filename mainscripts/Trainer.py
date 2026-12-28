@@ -74,6 +74,8 @@ def trainerThread (s2c, c2s, e,
                     model.create_backup()             
 
             def send_preview():
+                if no_preview:
+                    return
                 if not debug:
                     previews = model.get_previews()
                     c2s.put ( {'op':'show', 'previews': previews, 'iter':model.get_iter(), 'loss_history': model.get_loss_history().copy() } )
@@ -82,19 +84,28 @@ def trainerThread (s2c, c2s, e,
                     c2s.put ( {'op':'show', 'previews': previews} )
                 e.set() #Set the GUI Thread as Ready
 
-            if model.get_target_iter() != 0:
-                if is_reached_goal:
-                    io.log_info('Model already trained to target iteration. You can use preview.')
-                else:
-                    io.log_info('Starting. Target iteration: %d. Press "Enter" to stop training and save model.' % ( model.get_target_iter()  ) )
+            if no_preview:
+                e.set()
+            target = model.get_target_iter()
+            if is_reached_goal:
+                io.log_info(f'Model already trained to target iteration ({model.get_iter()}/{target}).')
+                io.log_info('To resume, raise Target iteration or set it to 0 for unlimited training.')
+                if not no_preview:
+                    io.log_info('You can use preview now.')
             else:
-                io.log_info('Starting. Press "Enter" to stop training and save model.')
+                stop_key = 'Ctrl+C' if no_preview else '"Enter"'
+                goal = f' Target iteration: {target}.' if target else ''
+                io.log_info(f'Starting.{goal} Press {stop_key} to stop training and save model.')
 
             last_save_time = time.time()
 
             execute_programs = [ [x[0], x[1], time.time() ] for x in execute_programs ]
 
             for i in itertools.count(0,1):
+                if is_reached_goal:
+                    if no_preview:
+                        break
+                    time.sleep(0.05)
                 if not debug:
                     cur_time = time.time()
 
@@ -156,14 +167,14 @@ def trainerThread (s2c, c2s, e,
                             else:
                                 io.log_info (loss_string, end='\r')
 
-                        if model.get_iter() == 1:
-                            model_save()
-
                         if model.get_target_iter() != 0 and model.is_reached_iter_goal():
                             io.log_info ('Reached target iteration.')
                             model_save()
                             is_reached_goal = True
-                            io.log_info ('You can use preview now.')
+                            if not no_preview:
+                                io.log_info('You can use preview now.')
+                        elif model.get_iter() == 1:
+                            model_save()
                 
                 need_save = False
                 while time.time() - last_save_time >= save_interval_min*60:
@@ -174,7 +185,7 @@ def trainerThread (s2c, c2s, e,
                     model_save()
                     send_preview()
 
-                if i==0:
+                if i == 0 and not no_preview:
                     if is_reached_goal:
                         model.pass_one_iter()
                     send_preview()
