@@ -372,15 +372,18 @@ if __name__ == "__main__":
         exit_code = FacesetResizer.process_folder(Path(arguments.input_dir)) or 0
     p.set_defaults(func=process_faceset_resizer)
 
-    def process_dev_test(arguments):
-        osex.set_process_lowest_prio()
-        from mainscripts import dev_misc
-        dev_misc.dev_gen_mask_files( arguments.input_dir )
+    if (Path(__file__).parent / "mainscripts" / "dev_misc.py").is_file():
+        def process_dev_test(arguments):
+            from mainscripts import dev_misc
+            if not hasattr(dev_misc, "dev_gen_mask_files"):
+                parser.error("The local dev_misc.py does not provide dev_gen_mask_files.")
+            osex.set_process_lowest_prio()
+            dev_misc.dev_gen_mask_files(arguments.input_dir)
 
-    p = subparsers.add_parser( "dev_test", help="")
-    p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
-    p.set_defaults (func=process_dev_test)
-    
+        p = subparsers.add_parser("dev_test", help="Run the local mask generation tool.")
+        p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
+        p.set_defaults(func=process_dev_test)
+
     # ========== XSeg
     xseg_parser = subparsers.add_parser( "xseg", help="XSeg tools.").add_subparsers()
     
