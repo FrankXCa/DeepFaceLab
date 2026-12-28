@@ -354,7 +354,7 @@ def fetch_xseg(input_path):
     
     io.log_info(f'Files copied: {len(files_copied)}')
     
-    is_delete = io.input_bool (f"\r\nDelete original files?", True)
+    is_delete = io.input_bool("Delete the original files that were copied?", False)
     if is_delete:
         for filepath in files_copied:
             Path(filepath).unlink()
@@ -365,10 +365,8 @@ def remove_xseg(input_path):
         raise ValueError(f'{input_path} not found. Please ensure it exists.')
     
     io.log_info(f'Processing folder {input_path}')
-    io.log_info('!!! WARNING : APPLIED XSEG MASKS WILL BE REMOVED FROM THE FRAMES !!!')
-    io.log_info('!!! WARNING : APPLIED XSEG MASKS WILL BE REMOVED FROM THE FRAMES !!!')
-    io.log_info('!!! WARNING : APPLIED XSEG MASKS WILL BE REMOVED FROM THE FRAMES !!!')
-    io.input_str('Press enter to continue.')
+    if io.input_str('Remove applied XSeg masks from all faces?', 'n', ['y', 'n']) == 'n':
+        return
                                
     images_paths = pathex.get_image_paths(input_path, return_Path_class=True)
     
@@ -390,10 +388,8 @@ def remove_xseg_labels(input_path):
         raise ValueError(f'{input_path} not found. Please ensure it exists.')
     
     io.log_info(f'Processing folder {input_path}')
-    io.log_info('!!! WARNING : LABELED XSEG POLYGONS WILL BE REMOVED FROM THE FRAMES !!!')
-    io.log_info('!!! WARNING : LABELED XSEG POLYGONS WILL BE REMOVED FROM THE FRAMES !!!')
-    io.log_info('!!! WARNING : LABELED XSEG POLYGONS WILL BE REMOVED FROM THE FRAMES !!!')
-    io.input_str('Press enter to continue.')
+    if io.input_str('Delete manual XSeg labels from all faces?', 'n', ['y', 'n']) == 'n':
+        return
     
     images_paths = pathex.get_image_paths(input_path, return_Path_class=True)
     

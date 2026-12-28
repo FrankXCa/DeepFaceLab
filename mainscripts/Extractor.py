@@ -752,6 +752,9 @@ def main(detector=None,
                      face_type = FaceType.fromString ( dflimg.get_face_type() )
 
     input_image_paths = pathex.get_image_unique_filestem_paths(input_path, verbose_print_func=io.log_info)
+    if not input_image_paths:
+        io.log_info('No input images found.')
+        return
     output_images_paths = pathex.get_image_paths(output_path)
     output_debug_path = output_path.parent / (output_path.name + '_debug')
 
@@ -766,10 +769,17 @@ def main(detector=None,
             except:
                 io.log_err("Error in fetching the last index. Extraction cannot be continued.")
                 return
-        elif input_path != output_path:
-                io.input(f"\n WARNING !!! \n {output_path} contains files! \n They will be deleted. \n Press enter to continue.\n")
-                for filename in output_images_paths:
-                    Path(filename).unlink()
+
+    if not manual_output_debug_fix and not continue_extraction:
+        faces = output_images_paths if input_path != output_path else []
+        previews = pathex.get_image_paths(output_debug_path)
+        if faces or previews:
+            if not io.input_bool(
+                    f"Delete {len(faces)} existing faces in {output_path} and "
+                    f"{len(previews)} debug images in {output_debug_path} before extraction?", False):
+                return
+            for filename in faces + previews:
+                Path(filename).unlink()
 
     device_config = nn.DeviceConfig.GPUIndexes( force_gpu_idxs or nn.ask_choose_device_idxs(choose_only_one=detector=='manual', suggest_all_gpu=True) ) \
                     if not cpu_only else nn.DeviceConfig.CPU()
@@ -837,10 +847,6 @@ def main(detector=None,
             input_image_paths = DeletedFilesSearcherSubprocessor (input_image_paths, pathex.get_image_paths(output_debug_path) ).run()
             input_image_paths = sorted (input_image_paths)
             io.log_info('Found %d images.' % (len(input_image_paths)))
-    else:
-        if not continue_extraction and output_debug_path.exists():
-            for filename in pathex.get_image_paths(output_debug_path):
-                Path(filename).unlink()
 
     images_found = len(input_image_paths)
     faces_detected = 0
