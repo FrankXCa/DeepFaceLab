@@ -411,9 +411,8 @@ class InteractBase(object):
         p.terminate()
         p.join()
 
-        old_stdin = sys.stdin
-        sys.stdin = os.fdopen( os.dup(sys.stdin.fileno()) )
-        old_stdin.close()
+        # The child owns its input wrapper. Closing the parent's stdin can
+        # leave fd 0 available for the next Windows spawn pipe.
         return inp
 
     def input_process_skip_pending(self, stdin_fd):
@@ -438,7 +437,6 @@ class InteractBase(object):
         time.sleep(0.5)
         p.terminate()
         p.join()
-        sys.stdin = os.fdopen( sys.stdin.fileno() )
 
 
 class InteractDesktop(InteractBase):
