@@ -1923,8 +1923,7 @@ class InteractiveMergerSubprocessor(Subprocessor):
                     img_mask = np.zeros( (h,w,1), dtype=np.uint8)               
                 else:                
                     self.log_info (f'no faces found for {filepath.name}, copying without faces')
-                    img_bgr = cv2_imread(filepath)
-                    imagelib.normalize_channels(img_bgr, 3)                    
+                    img_bgr = imagelib.normalize_channels(cv2_imread(filepath), 3)
                     h,w,c = img_bgr.shape
                     img_mask = np.zeros( (h,w,1), dtype=img_bgr.dtype)
                     
