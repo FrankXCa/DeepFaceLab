@@ -31,7 +31,8 @@ _MERGER_TXN_PREFIX = ".__dfl_merger_txn__"
 _MERGER_ARTIFACT_PREFIX = ".__dfl_merger_artifact__"
 _MERGER_INTERNAL_PREFIX = ".__dfl_merger_"
 _MERGER_OWNERSHIP_FILENAME = ".__dfl_merger_ownership__.lock"
-_MERGER_TXN_VERSION = 2
+_MERGER_TXN_WRITE_VERSION = 3
+_MERGER_TXN_RECOVERY_VERSIONS = (2, 3)
 _MERGER_PAIR_IDENTITY_VERSION = 2
 _MERGER_LOCK_TIMEOUT = 5.0
 _MERGER_LOCK_RETRY_INTERVAL = 0.025
@@ -94,9 +95,45 @@ _GET_FINAL_PATH_NAME_BY_HANDLE_W.restype = wintypes.DWORD
 _GET_FILE_TYPE = _KERNEL32.GetFileType
 _GET_FILE_TYPE.argtypes = (wintypes.HANDLE,)
 _GET_FILE_TYPE.restype = wintypes.DWORD
+_GET_CURRENT_PROCESS = _KERNEL32.GetCurrentProcess
+_GET_CURRENT_PROCESS.argtypes = ()
+_GET_CURRENT_PROCESS.restype = wintypes.HANDLE
+_GET_PROCESS_ID = _KERNEL32.GetProcessId
+_GET_PROCESS_ID.argtypes = (wintypes.HANDLE,)
+_GET_PROCESS_ID.restype = wintypes.DWORD
+_GET_PROCESS_TIMES = _KERNEL32.GetProcessTimes
+_GET_PROCESS_TIMES.argtypes = (
+    wintypes.HANDLE, ctypes.POINTER(wintypes.FILETIME),
+    ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
+    ctypes.POINTER(wintypes.FILETIME))
+_GET_PROCESS_TIMES.restype = wintypes.BOOL
 _CLOSE_HANDLE = _KERNEL32.CloseHandle
 _CLOSE_HANDLE.argtypes = (wintypes.HANDLE,)
 _CLOSE_HANDLE.restype = wintypes.BOOL
+
+
+def _current_process_identity():
+    process = _GET_CURRENT_PROCESS()
+    publisher_pid = int(_GET_PROCESS_ID(process))
+    if not 1 <= publisher_pid <= 0xffffffff:
+        raise _OutputPublicationError(
+            'Unable to obtain the Merger publisher process identifier.')
+
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not _GET_PROCESS_TIMES(
+            process, *(ctypes.byref(value) for value in times)):
+        error = ctypes.get_last_error()
+        raise _OutputPublicationError(
+            f'Unable to obtain the Merger publisher creation time: '
+            f'Windows error {error}.')
+    creation = times[0]
+    publisher_creation_ticks = (
+        (int(creation.dwHighDateTime) << 32) |
+        int(creation.dwLowDateTime))
+    if not 1 <= publisher_creation_ticks <= 0xffffffffffffffff:
+        raise _OutputPublicationError(
+            'Invalid Merger publisher process creation time.')
+    return publisher_pid, publisher_creation_ticks
 
 
 def _filesystem_identity(stat_result):
@@ -272,14 +309,16 @@ def _read_run_identity(stream):
 
 
 class _OutputOwnership:
-    def __init__(self, run_token, entries):
-        self.run_token = run_token
+    def __init__(self, run_token, lock_token, entries):
+        self.run_token = run_token or lock_token
+        self._lock_token = lock_token
         self._entries = entries
         self._closed = False
 
     def worker_spec(self):
         return {
             'run_token': self.run_token,
+            'lock_token': self._lock_token,
             'directories': [
                 {
                     'path': entry['directory']['path'],
@@ -320,7 +359,9 @@ class _OutputOwnership:
 
 
 def _acquire_output_ownership(output_path, output_mask_path,
-                              timeout=_MERGER_LOCK_TIMEOUT):
+                              timeout=_MERGER_LOCK_TIMEOUT, *, run_token=None):
+    if run_token is not None and not _is_hex_token(run_token, 32):
+        raise _OutputOwnershipError('Invalid explicit Merger owner token.')
     directories_by_identity = {}
     for path in (output_path, output_mask_path):
         directory = _canonical_output_directory(path)
@@ -331,7 +372,9 @@ def _acquire_output_ownership(output_path, output_mask_path,
     entries = []
     operation_locked = []
     run_locked = []
-    run_token = uuid.uuid4().hex
+    # A caller can reuse a transaction ID. Only a fresh lock ID can
+    # distinguish workers from successive owners of the same directories.
+    lock_token = uuid.uuid4().hex
     try:
         for directory in directories:
             stream, lock_identity = _open_ownership_lock(directory, create=True)
@@ -386,7 +429,7 @@ def _acquire_output_ownership(output_path, output_mask_path,
         # barrier is held.  Workers cannot inspect a partially published
         # generation, and any write failure unwinds all ownership.
         for entry in entries:
-            _write_run_identity(entry['stream'], run_token)
+            _write_run_identity(entry['stream'], lock_token)
     except BaseException as exc:
         cleanup_errors = []
         for entry in reversed(operation_locked):
@@ -429,7 +472,7 @@ def _acquire_output_ownership(output_path, output_mask_path,
             raise _OutputOwnershipError(
                 'Unable to release Merger ownership transfer barriers: ' +
                 '; '.join(unlock_errors))
-        return _OutputOwnership(run_token, entries)
+        return _OutputOwnership(run_token, lock_token, entries)
 
 
 def _shutdown_merger_workers_bounded(
@@ -519,7 +562,7 @@ def _operation_ownership(ownership_spec, timeout=_MERGER_LOCK_TIMEOUT):
 
         for entry in entries:
             stream = entry['stream']
-            if _read_run_identity(stream) != ownership_spec['run_token']:
+            if _read_run_identity(stream) != ownership_spec['lock_token']:
                 raise _OutputOwnershipError(
                     'Refusing publication from a stale Merger worker after '
                     'ownership transferred to another run.')
@@ -907,20 +950,14 @@ def _pair_identity_metadata_error(value, image_name, mask_name):
 
 
 def _verify_saved_output_member(value, side, filepath, data):
-    actual = {
-        'size': len(data),
-        'sha256': hashlib.sha256(data).hexdigest(),
-        **_decoded_png_shape(data, filepath.name),
-    }
-    expected = {
-        'size': value[f'{side}_size'],
-        'sha256': value[f'{side}_sha256'],
-        'height': value[f'{side}_height'],
-        'width': value[f'{side}_width'],
-        'channels': value[f'{side}_channels'],
-    }
-    if actual != expected:
-        return False, f'saved {side} output identity does not match'
+    mismatch = f'saved {side} output identity does not match'
+    if (len(data) != value[f'{side}_size'] or
+            hashlib.sha256(data).hexdigest() != value[f'{side}_sha256']):
+        return False, mismatch
+    shape = _decoded_png_shape(data, f'{side} {filepath.name}')
+    if any(shape[key] != value[f'{side}_{key}']
+           for key in ('height', 'width', 'channels')):
+        return False, mismatch
     return True, None
 
 
@@ -1097,15 +1134,25 @@ def _transaction_paths(record, output_path, output_mask_path):
 def _validate_transaction_record(
         record, marker, output_directory, mask_directory,
         expected_target_names=None):
-    required = {'version', 'state', 'token', 'owner_run_token', 'targets'}
+    version = record.get('version') if type(record) is dict else None
     if (type(record) is not dict or
-            type(record.get('version')) is not int or
-            record.get('version') != _MERGER_TXN_VERSION):
+            type(version) is not int or
+            version not in _MERGER_TXN_RECOVERY_VERSIONS):
         raise _OutputPublicationError(
             f'Unsupported Merger output transaction version in {marker.name}.')
+    required = {'version', 'state', 'token', 'owner_run_token', 'targets'}
+    if version == 3:
+        required |= {'publisher_pid', 'publisher_creation_ticks'}
     if set(record) != required:
         raise _OutputPublicationError(
             'Invalid or unexpected Merger transaction record fields.')
+    if version == 3 and (
+            type(record['publisher_pid']) is not int or
+            not 1 <= record['publisher_pid'] <= 0xffffffff or
+            type(record['publisher_creation_ticks']) is not int or
+            not 1 <= record['publisher_creation_ticks'] <= 0xffffffffffffffff):
+        raise _OutputPublicationError(
+            f'Invalid Merger transaction publisher identity in {marker.name}.')
     if record['state'] not in ('prepared', 'committed', 'rolled_back'):
         raise _OutputPublicationError(
             f'Invalid Merger transaction state in {marker.name}.')
@@ -1559,6 +1606,7 @@ def _publish_output_pair_unlocked(
         image_filepath, image, mask_filepath, mask, ownership_spec=None):
     image_filepath = Path(image_filepath)
     mask_filepath = Path(mask_filepath)
+    publisher_pid, publisher_creation_ticks = _current_process_identity()
     image_directory, mask_directory, owner_run_token = _publication_directories(
         image_filepath, mask_filepath, ownership_spec)
     image_name = image_filepath.name
@@ -1586,10 +1634,12 @@ def _publish_output_pair_unlocked(
                 'Merger image and mask final targets are the same file.')
 
     record = {
-        'version': _MERGER_TXN_VERSION,
+        'version': _MERGER_TXN_WRITE_VERSION,
         'state': 'prepared',
         'token': token,
         'owner_run_token': owner_run_token,
+        'publisher_pid': publisher_pid,
+        'publisher_creation_ticks': publisher_creation_ticks,
         'targets': {
             'image': {
                 'name': image_name,
@@ -1926,7 +1976,7 @@ class InteractiveMergerSubprocessor(Subprocessor):
 
 
     #override
-    def __init__(self, is_interactive, merger_session_filepath, predictor_func, predictor_input_shape, face_enhancer_func, xseg_256_extract_func, merger_config, frames, frames_root_path, output_path, output_mask_path, model_iter, subprocess_count=4):
+    def __init__(self, is_interactive, merger_session_filepath, predictor_func, predictor_input_shape, face_enhancer_func, xseg_256_extract_func, merger_config, frames, frames_root_path, output_path, output_mask_path, model_iter, subprocess_count=4, owner_run_token=None):
         if len (frames) == 0:
             raise ValueError ("len (frames) == 0")
 
@@ -1948,8 +1998,15 @@ class InteractiveMergerSubprocessor(Subprocessor):
         self.model_iter = model_iter
         self._require_output_pair_identity = True
 
+        source = Path(frames_root_path)
+        if source.samefile(output_path) or source.samefile(output_mask_path):
+            raise _OutputPublicationError(
+                'Merger input, image output and mask output must use distinct '
+                'directories to avoid overwriting source frames.')
+
         self._output_ownership = _acquire_output_ownership(
-            self.output_path, self.output_mask_path)
+            self.output_path, self.output_mask_path,
+            run_token=owner_run_token)
         try:
             ownership_spec = self._output_ownership.worker_spec()
             _validate_output_targets(

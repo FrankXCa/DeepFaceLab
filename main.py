@@ -3,7 +3,12 @@ if __name__ == "__main__":
     # any heavy import (multiprocessing, core.leras). The environment report
     # must stay reachable even when this interpreter is broken - that
     # breakage is what the report is for.
+    import os as _os
     import sys as _sys
+
+    _MERGER_OWNER_RUN_TOKEN_ENV = "DFL_MERGER_OWNER_RUN_TOKEN"
+    _merger_owner_run_token = _os.environ.pop(
+        _MERGER_OWNER_RUN_TOKEN_ENV, None)
 
     if _sys.argv[1:2] == ["envreport"]:
         try:
@@ -46,6 +51,23 @@ if __name__ == "__main__":
                 "expected comma-separated integer GPU indexes "
                 "(for example: 0 or 0,1)"
             ) from exc
+
+    def parse_worker_count(value):
+        try:
+            worker_count = int(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                "worker count must be an integer"
+            ) from exc
+        if not 1 <= worker_count <= multiprocessing.cpu_count():
+            raise argparse.ArgumentTypeError(
+                "worker count must be between 1 and the available CPU count"
+            )
+        return worker_count
+
+    def is_owner_run_token(value):
+        return (type(value) is str and len(value) == 32 and
+                all(ch in "0123456789abcdef" for ch in value))
 
     exit_code = 0
     
@@ -206,7 +228,12 @@ if __name__ == "__main__":
                             output_mask_path       = Path(arguments.output_mask_dir),
                             aligned_path           = Path(arguments.aligned_dir) if arguments.aligned_dir is not None else None,
                             force_gpu_idxs         = arguments.force_gpu_idxs,
-                            cpu_only               = arguments.cpu_only)
+                            cpu_only               = arguments.cpu_only,
+                            is_interactive         = (False if arguments.non_interactive else None),
+                            subprocess_count       = arguments.worker_count,
+                            owner_run_token        = (_merger_owner_run_token
+                                                      if arguments.require_owner_run_token
+                                                      else None))
         valid_merger_statuses = (0, 1, 2, 130)
         exit_code = (merger_status
                      if (type(merger_status) is int and
@@ -223,6 +250,9 @@ if __name__ == "__main__":
     p.add_argument('--force-model-name', dest="force_model_name", default=None, help="Forcing to choose model name from model/ folder.")
     p.add_argument('--cpu-only', action="store_true", dest="cpu_only", default=False, help="Merge on CPU.")
     p.add_argument('--force-gpu-idxs', type=parse_gpu_idxs, dest="force_gpu_idxs", default=None, help="Force to choose GPU indexes separated by comma.")
+    p.add_argument('--non-interactive', action="store_true", dest="non_interactive", default=False, help="Run the merger without the interactive UI prompt.")
+    p.add_argument('--worker-count', type=parse_worker_count, dest="worker_count", default=None, help="Explicit merger worker count (1 through available CPU count).")
+    p.add_argument('--require-owner-run-token', action="store_true", dest="require_owner_run_token", default=False, help="Require the case-bound merger owner token from the private child environment.")
     p.set_defaults(func=process_merge)
 
     videoed_parser = subparsers.add_parser( "videoed", help="Video processing.").add_subparsers()
@@ -394,6 +424,16 @@ if __name__ == "__main__":
     parser.set_defaults(func=bad_args)
 
     arguments = parser.parse_args()
+    _requires_owner_run_token = getattr(
+        arguments, "require_owner_run_token", False)
+    if _requires_owner_run_token:
+        if not is_owner_run_token(_merger_owner_run_token):
+            parser.error(
+                "the required merger owner token is missing or invalid")
+    elif _merger_owner_run_token is not None:
+        parser.error(
+            "the merger owner token environment requires "
+            "--require-owner-run-token")
     arguments.func(arguments)
 
     if exit_code == 0:

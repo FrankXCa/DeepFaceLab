@@ -51,13 +51,33 @@ def main (model_class_name=None,
           output_mask_path=None,
           aligned_path=None,
           force_gpu_idxs=None,
-          cpu_only=None):
+          cpu_only=None,
+          is_interactive=None,
+          subprocess_count=None,
+          owner_run_token=None):
     io.log_info ("Running merger.\r\n")
 
     model = None
     merger = None
     status = MERGER_STATUS_FAILURE
     try:
+        if is_interactive is not None and type(is_interactive) is not bool:
+            raise _MergerValidationError(
+                'Explicit merger interaction mode must be a boolean.')
+        if subprocess_count is not None:
+            if (type(subprocess_count) is not int or
+                    not 1 <= subprocess_count <= multiprocessing.cpu_count()):
+                raise _MergerValidationError(
+                    'Explicit worker count must be between 1 and the '
+                    'available CPU count.')
+        if owner_run_token is not None and (
+                type(owner_run_token) is not str or
+                len(owner_run_token) != 32 or
+                not all(ch in '0123456789abcdef'
+                        for ch in owner_run_token)):
+            raise _MergerValidationError(
+                'Explicit merger owner token is invalid.')
+
         if input_path is None or not input_path.exists():
             raise _MergerValidationError(
                 'Input directory not found. Please ensure it exists.')
@@ -107,13 +127,15 @@ def main (model_class_name=None,
                                                     run_on_cpu=run_on_cpu,
                                                     device_config=device_config)
 
-        is_interactive = io.input_bool ("Use interactive merger?", True) if not io.is_colab() else False
+        if is_interactive is None:
+            is_interactive = io.input_bool ("Use interactive merger?", True) if not io.is_colab() else False
 
         if not is_interactive:
             cfg.ask_settings()
             
-        subprocess_count = io.input_int("Number of workers?", max(8, multiprocessing.cpu_count()), 
-                                        valid_range=[1, multiprocessing.cpu_count()], help_message="Specify the number of threads to process. A low value may affect performance. A high value may result in memory error. The value may not be greater than CPU cores." )
+        if subprocess_count is None:
+            subprocess_count = io.input_int("Number of workers?", max(8, multiprocessing.cpu_count()),
+                                            valid_range=[1, multiprocessing.cpu_count()], help_message="Specify the number of threads to process. A low value may affect performance. A high value may result in memory error. The value may not be greater than CPU cores." )
 
         if cfg.type == MergerConfig.TYPE_MASKED:
             packed_samples = None
@@ -244,6 +266,7 @@ def main (model_class_name=None,
                     output_mask_path       = output_mask_path,
                     model_iter             = model.get_iter(),
                     subprocess_count       = subprocess_count,
+                    owner_run_token        = owner_run_token,
                 )
         worker_status = merger.run()
         valid_worker_statuses = (MERGER_STATUS_SUCCESS, MERGER_STATUS_FAILURE)
