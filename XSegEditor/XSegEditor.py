@@ -1012,7 +1012,7 @@ class QCanvasOperator(QWidget):
                         if (self.op_mode == OpMode.EDIT_PTS and \
                             self.pt_edit_mode == PTEditMode.ADD_DEL and \
                             self.mouse_op_poly_pt_id == pt_id):
-                            pt_remove_cli_pt = cli_pt
+                            pt_remove_cli_pt = q_cli_pt
 
                         if self.op_mode == OpMode.DRAW_PTS and \
                             len(op_poly.get_pts()) >= 3 and pt_id == 0 and self.mouse_op_poly_pt_id == pt_id:
@@ -1069,8 +1069,9 @@ class QCanvasOperator(QWidget):
                     qp.setPen(color_scheme.poly_outline_solid_pen)
                     qp.setBrush(QBrush())
 
-                    qp.drawLine( *(pt_remove_cli_pt + np.float32([-pt_rad_x2,-pt_rad_x2])), *(pt_remove_cli_pt + np.float32([pt_rad_x2,pt_rad_x2])) )
-                    qp.drawLine( *(pt_remove_cli_pt + np.float32([-pt_rad_x2,pt_rad_x2])), *(pt_remove_cli_pt + np.float32([pt_rad_x2,-pt_rad_x2])) )
+                    for dy in (-pt_rad_x2, pt_rad_x2):
+                        offset = QPoint(pt_rad_x2, dy)
+                        qp.drawLine(pt_remove_cli_pt - offset, pt_remove_cli_pt + offset)
 
         qp.end()
 
@@ -1222,6 +1223,8 @@ class MainWindow(QXMainWindow):
         self.process_next_image(first_initialization=True)
 
     def closeEvent(self, ev):
+        if self.canvas.op.is_initialized():
+            self.canvas_finalize(self.image_paths[0])
         self.cfg_dict['geometry'] = self.saveGeometry().data()
         self.cfg_path.write_bytes( pickle.dumps(self.cfg_dict) )
 
@@ -1347,20 +1350,35 @@ class MainWindow(QXMainWindow):
                 break
             if self.canvas_initialize(self.image_paths[0], only_has_polys):
                 break
+            step = 1
 
         self.update_cached_images()
         self.update_preview_bar()
         
     def trash_current_image(self):
-        self.process_next_image()
-        
-        img_path = self.image_paths_done.pop(-1)
-        img_path = Path(img_path)
-        self.trash_dirpath.mkdir(parents=True, exist_ok=True)
-        img_path.rename( self.trash_dirpath / img_path.name )
-        
-        self.update_cached_images()
-        self.update_preview_bar()
+        if not self.canvas.op.is_initialized():
+            return
+
+        img_path = self.image_paths[0]
+        self.canvas_finalize(img_path)
+        try:
+            self.trash_dirpath.mkdir(parents=True, exist_ok=True)
+            target = self.trash_dirpath / img_path.name
+            suffix = 1
+            while target.exists():
+                target = self.trash_dirpath / f"{img_path.stem}_{suffix}{img_path.suffix}"
+                suffix += 1
+            img_path.rename(target)
+        except OSError as error:
+            io.log_err(str(error))
+            self.canvas_initialize(img_path)
+            return
+
+        self.image_paths.pop(0)
+        self.cached_images.pop(img_path, None)
+        if self.image_paths_has_ie_polys.pop(img_path):
+            self.set_has_ie_polys_count(self.get_has_ie_polys_count() - 1)
+        self.process_next_image(first_initialization=True)
         
     def initialize_ui(self):
 

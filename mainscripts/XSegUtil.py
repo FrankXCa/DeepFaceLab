@@ -340,6 +340,7 @@ def fetch_xseg(input_path):
     
     
     files_copied = []
+    replace_existing = None
     for filepath in io.progress_bar_generator(images_paths, "Processing"):
         dflimg = DFLIMG.load(filepath)
         if dflimg is None or not dflimg.has_data():
@@ -349,13 +350,18 @@ def fetch_xseg(input_path):
         ie_polys = dflimg.get_seg_ie_polys()
 
         if ie_polys.has_polys():
+            destination = output_path / filepath.name
+            if destination.exists():
+                if replace_existing is None:
+                    replace_existing = io.input_bool(f"Replace matching images in {output_path.name}?", False)
+                if not replace_existing:
+                    continue
+            shutil.copy(filepath, destination)
             files_copied.append(filepath)
-            shutil.copy ( str(filepath), str(output_path / filepath.name) )
     
     io.log_info(f'Files copied: {len(files_copied)}')
     
-    is_delete = io.input_bool("Delete the original files that were copied?", False)
-    if is_delete:
+    if files_copied and io.input_bool("Delete the original files that were copied?", False):
         for filepath in files_copied:
             Path(filepath).unlink()
             
