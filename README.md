@@ -27,6 +27,19 @@ Keep a backup before sorting, denoising or removing masks. A few menu choices af
 - XSeg **Fetch** copies labeled faces into the sibling `aligned_xseg` directory. Fetching labels and packing a training faceset both keep the originals by default. Unpacking a trusted `faceset.pak` replaces matching files and removes the packed copy after extraction.
 - Cutting a video creates a file with `_cut` in its name. To use it for extraction, move the original aside and rename the cut file to `data_src` or `data_dst` with its extension.
 
+## Training preview
+
+Click the **Training preview** window to give it keyboard focus. **Space** cycles through the available views. **P** refreshes the current view with the latest samples. The header shows the page number, view name and loss history range. The iteration shown on the graph belongs to that preview. Follow the console for live progress.
+
+| Key | Action | 操作 |
+| --- | --- | --- |
+| Space | Next view | 切換預覽，例如一般與遮罩畫面 |
+| P | Refresh preview | 更新目前預覽 |
+| L | Cycle loss history range | 切換損失曲線的顯示範圍 |
+| S | Save | 儲存模型 |
+| B | Create backup | 建立備份 |
+| Enter | Save and exit training | 儲存並結束訓練 |
+
 ## First setup
 
 Use 64-bit Windows with the Microsoft Visual C++ 2015–2022 x64 runtime. Video workflows use `ffmpeg.exe` and `ffprobe.exe`. Put both in `tools\ffmpeg\` under the project or make them available on `PATH`. A complete project-local pair takes priority for this process.

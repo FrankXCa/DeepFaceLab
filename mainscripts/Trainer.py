@@ -300,21 +300,20 @@ def main(**kwargs):
                 selected_preview_rgb = previews[selected_preview][1]
                 (h,w,c) = selected_preview_rgb.shape
 
-                # HEAD
+                history_range = (f"Last {show_last_history_iters_count // 1000}k"
+                                 if show_last_history_iters_count else "Full history")
                 head_lines = [
-                    '[s]:save [b]:backup [enter]:exit',
-                    '[p]:update [space]:next preview [l]:change history range',
-                    'Preview: "%s" [%d/%d]' % (selected_preview_name,selected_preview+1, len(previews) )
-                    ]
-                head_line_height = 15
-                head_height = len(head_lines) * head_line_height
-                head = np.ones ( (head_height,w,c) ) * 0.1
-
-                for i in range(0, len(head_lines)):
-                    t = i*head_line_height
-                    b = (i+1)*head_line_height
-                    head[t:b, 0:w] += imagelib.get_text_image (  (head_line_height,w,c) , head_lines[i], color=[0.8]*c )
-
+                    f"[{selected_preview + 1}/{len(previews)}]  {selected_preview_name}    {history_range}",
+                    "[Space]  Next    [P]  Refresh    [L]  Range",
+                    "[S]  Save    [B]  Backup    [Enter]  Exit",
+                ]
+                head_line_height = 19
+                head = np.full((len(head_lines) * head_line_height, w, c), 0.1)
+                for i, line in enumerate(head_lines):
+                    top = i * head_line_height
+                    color = (0.9, 0.75, 0.3) if i == 0 else (0.8, 0.8, 0.8)
+                    head[top:top + head_line_height] += imagelib.get_text_image(
+                        (head_line_height, w, c), line, color=color)
                 final = head
 
                 if loss_history is not None:
