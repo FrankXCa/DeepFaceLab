@@ -29,8 +29,8 @@ class PackedFaceset():
 
         samples = samplelib.SampleLoader.load_face_samples(image_paths)
         if not samples:
-            io.log_info("No valid faces to pack.")
-            return
+            io.log_err("No valid faces to pack.")
+            return 1
 
         # The loader skips images without face metadata. Only packed files may be removed.
         sources = []
@@ -74,16 +74,16 @@ class PackedFaceset():
     def unpack(samples_path):
         samples_dat_path = samples_path / packed_faceset_filename
         if not samples_dat_path.exists():
-            io.log_info(f"{samples_dat_path} : file not found.")
-            return
+            io.log_err(f"{samples_dat_path} : file not found.")
+            return 1
 
         if not io.input_bool("Unpack faceset.pak, overwrite matching files and remove faceset.pak?", False):
             return
 
         samples = PackedFaceset.load(samples_path, verify_offsets=True)
         if not samples:
-            io.log_info("No faces to unpack.")
-            return
+            io.log_err("No faces to unpack.")
+            return 1
 
         for sample in io.progress_bar_generator(samples, "Unpacking"):
             person_name = sample.person_name

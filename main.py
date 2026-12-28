@@ -85,9 +85,11 @@ if __name__ == "__main__":
     subparsers = parser.add_subparsers()
 
     def process_extract(arguments):
+        global exit_code
         osex.set_process_lowest_prio()
         from mainscripts import Extractor
-        Extractor.main( detector                = arguments.detector,
+        exit_code = Extractor.main(
+                        detector                = arguments.detector,
                         input_path              = Path(arguments.input_dir),
                         output_path             = Path(arguments.output_dir),
                         output_debug            = arguments.output_debug,
@@ -102,7 +104,7 @@ if __name__ == "__main__":
                         force_gpu_idxs          = [ int(x) for x in arguments.force_gpu_idxs.split(',') ] if arguments.force_gpu_idxs is not None else None,
                         gpu_worker_count        = arguments.gpu_worker_count,
                         final_worker_count      = arguments.final_worker_count,
-                      )
+                      ) or 0
 
     p = subparsers.add_parser( "extract", help="Extract the faces from a pictures.")
     p.add_argument('--detector', dest="detector", choices=['s3fd','manual'], default=None, help="Type of detector.")
@@ -135,6 +137,7 @@ if __name__ == "__main__":
     p.set_defaults (func=process_sort)
 
     def process_util(arguments):
+        global exit_code
         osex.set_process_lowest_prio()
         from mainscripts import Util
 
@@ -142,23 +145,33 @@ if __name__ == "__main__":
             Util.add_landmarks_debug_images (input_path=arguments.input_dir)
 
         if arguments.recover_original_aligned_filename:
-            Util.recover_original_aligned_filename (input_path=arguments.input_dir)
+            if Util.recover_original_aligned_filename(arguments.input_dir):
+                exit_code = 1
+                return
 
         if arguments.save_faceset_metadata:
-            Util.save_faceset_metadata_folder (input_path=arguments.input_dir)
+            if Util.save_faceset_metadata_folder(arguments.input_dir):
+                exit_code = 1
+                return
 
         if arguments.restore_faceset_metadata:
-            Util.restore_faceset_metadata_folder (input_path=arguments.input_dir)
+            if Util.restore_faceset_metadata_folder(arguments.input_dir):
+                exit_code = 1
+                return
 
         if arguments.pack_faceset:
             io.log_info ("Performing faceset packing...\r\n")
             from samplelib import PackedFaceset
-            PackedFaceset.pack( Path(arguments.input_dir) )
+            if PackedFaceset.pack(Path(arguments.input_dir)):
+                exit_code = 1
+                return
 
         if arguments.unpack_faceset:
             io.log_info ("Performing faceset unpacking...\r\n")
             from samplelib import PackedFaceset
-            PackedFaceset.unpack( Path(arguments.input_dir) )
+            if PackedFaceset.unpack(Path(arguments.input_dir)):
+                exit_code = 1
+                return
             
         if arguments.export_faceset_mask:
             io.log_info ("Exporting faceset mask..\r\n")
@@ -334,12 +347,12 @@ if __name__ == "__main__":
     facesettool_parser = subparsers.add_parser( "facesettool", help="Faceset tools.").add_subparsers()
 
     def process_faceset_enhancer(arguments):
+        global exit_code
         osex.set_process_lowest_prio()
         from mainscripts import FacesetEnhancer
-        FacesetEnhancer.process_folder ( Path(arguments.input_dir),
-                                         cpu_only=arguments.cpu_only,
-                                         force_gpu_idxs=arguments.force_gpu_idxs
-                                       )
+        exit_code = FacesetEnhancer.process_folder(
+            Path(arguments.input_dir), cpu_only=arguments.cpu_only,
+            force_gpu_idxs=arguments.force_gpu_idxs) or 0
 
     p = facesettool_parser.add_parser ("enhance", help="Enhance details in DFL faceset.")
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir", help="Input directory of aligned faces.")
@@ -353,9 +366,10 @@ if __name__ == "__main__":
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir", help="Input directory of aligned faces.")
 
     def process_faceset_resizer(arguments):
+        global exit_code
         osex.set_process_lowest_prio()
         from mainscripts import FacesetResizer
-        FacesetResizer.process_folder ( Path(arguments.input_dir) )
+        exit_code = FacesetResizer.process_folder(Path(arguments.input_dir)) or 0
     p.set_defaults(func=process_faceset_resizer)
 
     def process_dev_test(arguments):
