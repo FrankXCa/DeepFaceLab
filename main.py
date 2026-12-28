@@ -228,9 +228,11 @@ if __name__ == "__main__":
     videoed_parser = subparsers.add_parser( "videoed", help="Video processing.").add_subparsers()
 
     def process_videoed_extract_video(arguments):
+        global exit_code
         osex.set_process_lowest_prio()
         from mainscripts import VideoEd
-        VideoEd.extract_video (arguments.input_file, arguments.output_dir, arguments.output_ext, arguments.fps)
+        exit_code = VideoEd.extract_video(
+            arguments.input_file, arguments.output_dir, arguments.output_ext, arguments.fps)
     p = videoed_parser.add_parser( "extract-video", help="Extract images from video file.")
     p.add_argument('--input-file', required=True, action=fixPathAction, dest="input_file", help="Input file to be processed. Specify .*-extension to find first file.")
     p.add_argument('--output-dir', required=True, action=fixPathAction, dest="output_dir", help="Output directory. This is where the extracted images will be stored.")
@@ -239,13 +241,12 @@ if __name__ == "__main__":
     p.set_defaults(func=process_videoed_extract_video)
 
     def process_videoed_cut_video(arguments):
+        global exit_code
         osex.set_process_lowest_prio()
         from mainscripts import VideoEd
-        VideoEd.cut_video (arguments.input_file,
-                           arguments.from_time,
-                           arguments.to_time,
-                           arguments.audio_track_id,
-                           arguments.bitrate)
+        exit_code = VideoEd.cut_video(
+            arguments.input_file, arguments.from_time, arguments.to_time,
+            arguments.audio_track_id, arguments.bitrate)
     p = videoed_parser.add_parser( "cut-video", help="Cut video file.")
     p.add_argument('--input-file', required=True, action=fixPathAction, dest="input_file", help="Input file to be processed. Specify .*-extension to find first file.")
     p.add_argument('--from-time', dest="from_time", default=None, help="From time, for example 00:00:00.000")
@@ -255,25 +256,28 @@ if __name__ == "__main__":
     p.set_defaults(func=process_videoed_cut_video)
 
     def process_videoed_denoise_image_sequence(arguments):
+        global exit_code
         osex.set_process_lowest_prio()
         from mainscripts import VideoEd
-        VideoEd.denoise_image_sequence (arguments.input_dir, arguments.factor)
+        exit_code = VideoEd.denoise_image_sequence(arguments.input_dir, factor=arguments.factor)
     p = videoed_parser.add_parser( "denoise-image-sequence", help="Denoise sequence of images, keeping sharp edges. Helps to remove pixel shake from the predicted face.")
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir", help="Input directory to be processed.")
     p.add_argument('--factor', type=int, dest="factor", default=None, help="Denoise factor (1-20).")
     p.set_defaults(func=process_videoed_denoise_image_sequence)
 
     def process_videoed_video_from_sequence(arguments):
+        global exit_code
         osex.set_process_lowest_prio()
         from mainscripts import VideoEd
-        VideoEd.video_from_sequence (input_dir      = arguments.input_dir,
-                                     output_file    = arguments.output_file,
-                                     reference_file = arguments.reference_file,
-                                     ext      = arguments.ext,
-                                     fps      = arguments.fps,
-                                     bitrate  = arguments.bitrate,
-                                     include_audio = arguments.include_audio,
-                                     lossless = arguments.lossless)
+        exit_code = VideoEd.video_from_sequence(
+            input_dir=arguments.input_dir,
+            output_file=arguments.output_file,
+            reference_file=arguments.reference_file,
+            ext=arguments.ext,
+            fps=arguments.fps,
+            bitrate=arguments.bitrate,
+            include_audio=arguments.include_audio,
+            lossless=arguments.lossless)
 
     p = videoed_parser.add_parser( "video-from-sequence", help="Make video from image sequence.")
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir", help="Input file to be processed. Specify .*-extension to find first file.")
