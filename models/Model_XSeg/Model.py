@@ -110,8 +110,8 @@ graph/session concepts removed, exactly like the Phase 6 SAEHD port):
   ``out_mask`` are preserved (see the method).
 
 No TensorFlow import appears on this path and device placement remains
-through the Phase 2 abstraction. CUDA training temporarily disables
-cuDNN TF32 only across XSeg forward/loss/backward, then restores the
+through the Phase 2 abstraction. CUDA temporarily disables cuDNN TF32
+for XSeg training and preview, then restores the
 caller's flag exactly; matmul policy and unrelated models are untouched.
 """
 
@@ -315,7 +315,7 @@ class XSegModel(ModelBase):
                 # SAME pred node as the training graph, so the SAME
                 # mode (pretrain/normal) as self.pretrain
                 input_t = _to_tensor(input_np)
-                with torch.no_grad():
+                with torch.no_grad(), _xseg_training_precision(input_t):
                     _, gpu_pred_t = self.model.flow(input_t, pretrain=self.pretrain)
                 return [ _to_numpy(gpu_pred_t) ]
                 # torch: the official nn.tf_sess.run inference
@@ -410,7 +410,7 @@ class XSegModel(ModelBase):
 
         result = []
         st = []
-        for i in range(n_samples):
+        for i in range(min(n_samples, len(I))):
             if self.pretrain:
                 ar = I[i], IM[i]
             else:
@@ -425,7 +425,7 @@ class XSegModel(ModelBase):
             DM, = [ np.repeat (x, (3,), -1) for x in [DM] ]
 
             st = []
-            for i in range(n_samples):
+            for i in range(min(n_samples, len(D))):
                 ar = D[i], DM[i], D[i]*DM[i] + 0.5*D[i]*(1-DM[i]) + 0.5*green_bg*(1-DM[i])
                 st.append ( np.concatenate ( ar, axis=1) )
 
@@ -438,7 +438,7 @@ class XSegModel(ModelBase):
             DM, = [ np.repeat (x, (3,), -1) for x in [DM] ]
 
             st = []
-            for i in range(n_samples):
+            for i in range(min(n_samples, len(D))):
                 ar = D[i], DM[i], D[i]*DM[i]  + 0.5*D[i]*(1-DM[i]) + 0.5*green_bg*(1-DM[i])
                 st.append ( np.concatenate ( ar, axis=1) )
 

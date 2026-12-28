@@ -1436,7 +1436,7 @@ class AMPModel(ModelBase):
         # official L684 (dead in the official code too — the masks
         # are never used in the strips) — kept for fidelity
 
-        n_samples = min(4, self.get_batch_size(), 800 // self.resolution )
+        n_samples = min(4, self.get_batch_size(), 800 // self.resolution, len(S), len(D))
 
         result = []
 
