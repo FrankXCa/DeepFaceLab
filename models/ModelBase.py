@@ -623,10 +623,7 @@ class ModelBase(object):
                 # the trainer exits. Regular preview history stays async.
                 previews = [(bgr, idx_backup_path / f'preview_{name}.jpg')
                             for name, bgr in self.get_previews()]
-                try:
-                    PreviewHistoryWriter.write(previews, self.loss_history, self.iter)
-                except (OSError, cv2.error) as error:
-                    io.log_err(f"Model backed up, but could not write the preview: {error}")
+                PreviewHistoryWriter.write(previews, self.loss_history, self.iter)
 
     def debug_one_iter(self):
         images = []
@@ -959,14 +956,18 @@ class PreviewHistoryWriter():
     def write(plist, loss_history, iteration):
         graphs = {}
         for preview, filepath in plist:
-            width, channels = preview.shape[1:]
-            key = (width, channels)
-            if key not in graphs:
-                graphs[key] = ModelBase.get_loss_history_preview(loss_history, iteration, width, channels)
-            img = (np.concatenate([graphs[key], preview], axis=0) * 255).astype(np.uint8)
             filepath = Path(filepath)
-            filepath.parent.mkdir(parents=True, exist_ok=True)
-            cv2_imwrite(filepath, img)
+            try:
+                width, channels = preview.shape[1:]
+                key = (width, channels)
+                if key not in graphs:
+                    graphs[key] = ModelBase.get_loss_history_preview(loss_history, iteration, width, channels)
+                img = (np.concatenate([graphs[key], preview], axis=0) * 255).astype(np.uint8)
+                filepath.parent.mkdir(parents=True, exist_ok=True)
+                cv2_imwrite(filepath, img)
+            except (OSError, cv2.error) as error:
+                # A locked preview must not stop the writer or skip the other images.
+                io.log_err(f"Could not write preview {filepath.name}: {error}")
 
     def process(self, sq):
         while True:
