@@ -118,7 +118,7 @@ def run():
         print(f"\n  DeepFaceLab    {variant}    workspace\\")
         for key, row in menus.items():
             print(f"  {key}  {row[lang]}")
-        print(("  L  English     0  離開", "  L  繁體中文     0  Exit")[lang])
+        print(("  0  離開", "  0  Exit")[lang])
         try:
             key = input("\n> ").strip().upper()
             if key in ("0", "Q"):
