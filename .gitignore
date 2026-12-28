@@ -26,6 +26,11 @@ dist/
 .coverage
 htmlcov/
 
+# --- Local test suite and development dependencies ---
+/tests/
+/conftest.py
+/requirements-dev.txt
+
 # --- Local environments / embedded runtimes ---
 # Covers virtualenvs, embedded Python distributions, and the legacy
 # bundle's spoofed user-environment directories.
