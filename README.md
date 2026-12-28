@@ -1,8 +1,6 @@
 # DeepFaceLab for Windows
 
-**Double-click [DeepFaceLab.bat](DeepFaceLab.bat) in the project folder.** The menu shows the active runtime. Enter a number or letter and press Enter. Use `0` to go back or quit, and `L` to switch languages.
-
-**繁體中文**　請在專案根目錄雙擊 `DeepFaceLab.bat`。輸入 `L` 切換語言，`1` 建立缺少的工作目錄並保留原檔，`R` 檢查環境。一般操作直接使用專案內的程式及執行環境。
+**Double-click [DeepFaceLab.bat](DeepFaceLab.bat) in the project folder.** The menu shows the active runtime. Enter a number or letter and press Enter. Use `0` to go back or quit.
 
 If the menu reports a missing runtime, follow [First setup](#first-setup). An existing installation can go straight to the menu.
 
