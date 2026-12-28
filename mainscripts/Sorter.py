@@ -20,6 +20,7 @@ from core.joblib import Subprocessor
 from core.leras import nn
 from DFLIMG import *
 from facelib import LandmarksProcessor
+from mainscripts.Util import rename_faces
 
 
 FATAL_SCORER_FAILURE = "FATAL_SCORER_FAILURE"
@@ -213,6 +214,11 @@ def sort_by_face_pitch(input_path):
 
     return img_list, trash_img_list
 
+def _source_rect_area(dflimg):
+    rect = np.asarray(dflimg.get_source_rect(), dtype=np.float32)
+    return mathlib.polygon_area(rect[[0, 2, 2, 0]], rect[[1, 1, 3, 3]])
+
+
 def sort_by_face_source_rect_size(input_path):
     io.log_info ("Sorting by face rect size...")
     img_list = []
@@ -227,10 +233,7 @@ def sort_by_face_source_rect_size(input_path):
             trash_img_list.append ( [str(filepath)] )
             continue
 
-        source_rect = dflimg.get_source_rect()
-        rect_area = mathlib.polygon_area(np.array(source_rect[[0,2,2,0]]).astype(np.float32), np.array(source_rect[[1,1,3,3]]).astype(np.float32))
-
-        img_list.append( [str(filepath), rect_area ] )
+        img_list.append([str(filepath), _source_rect_area(dflimg)])
 
     io.log_info ("Sorting...")
     img_list = sorted(img_list, key=operator.itemgetter(1), reverse=True)
@@ -471,22 +474,25 @@ def sort_by_origname(input_path):
 
 def sort_by_oneface_in_image(input_path):
     io.log_info ("Sort by one face in images...")
-    image_paths = pathex.get_image_paths(input_path)
-    a = np.array ([ ( int(x[0]), int(x[1]) ) \
-                      for x in [ Path(filepath).stem.split('_') for filepath in image_paths ] if len(x) == 2
-                  ])
-    if len(a) > 0:
-        idxs = np.ndarray.flatten ( np.argwhere ( a[:,1] != 0 ) )
-        idxs = np.unique ( a[idxs][:,0] )
-        idxs = np.ndarray.flatten ( np.argwhere ( np.array([ x[0] in idxs for x in a ]) == True ) )
-        if len(idxs) > 0:
-            io.log_info ("Found %d images." % (len(idxs)) )
-            img_list = [ (path,) for i,path in enumerate(image_paths) if i not in idxs ]
-            trash_img_list = [ (image_paths[x],) for x in idxs ]
-            return img_list, trash_img_list
+    frames = []
+    multiple = set()
+    for path in pathex.get_image_paths(input_path):
+        # Only the last suffix is the face index. Frame names can contain underscores.
+        frame, _, index = Path(path).stem.rpartition('_')
+        if not frame or not index.isdecimal():
+            frame = None
+        elif int(index) > 0:
+            multiple.add(frame)
+        frames.append((path, frame))
 
-    io.log_info ("Nothing found. Possible recover original filenames first.")
-    return [], []
+    if not multiple:
+        io.log_info ("Nothing found. Possible recover original filenames first.")
+        return [], []
+
+    keep = [(path,) for path, frame in frames if frame not in multiple]
+    trash = [(path,) for path, frame in frames if frame in multiple]
+    io.log_info("Found %d images." % len(trash))
+    return keep, trash
 
 class FinalLoaderSubprocessor(Subprocessor):
     class Cli(Subprocessor.Cli):
@@ -518,8 +524,7 @@ class FinalLoaderSubprocessor(Subprocessor):
 
             try:
                 if self.faster:
-                    source_rect = dflimg.get_source_rect()
-                    sharpness = mathlib.polygon_area(np.array(source_rect[[0,2,2,0]]).astype(np.float32), np.array(source_rect[[1,1,3,3]]).astype(np.float32))
+                    sharpness = _source_rect_area(dflimg)
                 else:
                     face_mask = LandmarksProcessor.get_image_hull_mask (gray.shape, dflimg.get_landmarks())     
                     sharpness = estimate_sharpness( (gray[...,None]*face_mask).astype(np.uint8) )
@@ -677,16 +682,21 @@ def sort_best_faster(input_path):
 
 def sort_best(input_path, faster=False):
     target_count = io.input_int ("Target number of faces?", 2000)
+    if target_count < 1:
+        raise ValueError("Target number of faces must be positive.")
 
     io.log_info ("Performing sort by best faces.")
     if faster:
         io.log_info("Using faster algorithm. Faces will be sorted by source-rect-area instead of blur.")
 
-    img_list, trash_img_list = FinalLoaderSubprocessor( pathex.get_image_paths(input_path), faster ).run()
+    paths = pathex.get_image_paths(input_path)
+    input_count = len(paths)
+    img_list, trash_img_list = FinalLoaderSubprocessor(paths, faster).run()
     final_img_list = []
 
     grads = 128
-    imgs_per_grad = round (target_count / grads)
+    target_count = min(target_count, len(img_list))
+    imgs_per_grad = max(1, round(target_count / grads))
 
     #instead of math.pi / 2, using -1.2,+1.2 because actually maximum yaw for 2DFAN landmarks are -1.2+1.2
     grads_space = np.linspace (-1.2, 1.2,grads)
@@ -717,28 +727,38 @@ def sort_best(input_path, faster=False):
     imgs_per_grad += total_lack // grads
 
 
-    sharpned_imgs_per_grad = imgs_per_grad*10
     for g in io.progress_bar_generator ( range (grads), "Sort by blur"):
         img_list = yaws_sample_list[g]
-        if img_list is None:
-            continue
+        if img_list:
+            img_list.sort(key=operator.itemgetter(1), reverse=True)
 
-        img_list = sorted(img_list, key=operator.itemgetter(1), reverse=True)
 
-        if len(img_list) > sharpned_imgs_per_grad:
-            trash_img_list += img_list[sharpned_imgs_per_grad:]
-            img_list = img_list[0:sharpned_imgs_per_grad]
-
-        yaws_sample_list[g] = img_list
-
+    # Share the exact target across available yaw bins. For a partial round
+    # prefer the best remaining score instead of always starting at one edge.
+    quotas = [0] * grads
+    active = [g for g, group in enumerate(yaws_sample_list) if group]
+    remaining = target_count
+    while active and remaining:
+        if remaining < len(active):
+            active.sort(key=lambda g: yaws_sample_list[g][quotas[g]][1], reverse=True)
+        for g in active[:remaining]:
+            quotas[g] += 1
+            remaining -= 1
+        active = [g for g in active if quotas[g] < len(yaws_sample_list[g])]
 
     yaw_pitch_sample_list = [None]*grads
     pitch_grads = imgs_per_grad
+    # Keep the historical cap on expensive pairwise histogram comparisons.
+    score_limit = min(target_count, imgs_per_grad * 10)
 
     for g in io.progress_bar_generator ( range (grads), "Sort by pitch"):
         img_list = yaws_sample_list[g]
         if img_list is None:
             continue
+        if not quotas[g]:
+            trash_img_list.extend(img_list)
+            continue
+        img_list = img_list[:score_limit]
 
         pitch_sample_list = [None]*pitch_grads
 
@@ -768,7 +788,7 @@ def sort_best(input_path, faster=False):
         if pitch_sample_list is None:
             continue
 
-        n = imgs_per_grad
+        n = quotas[g]
 
         while n > 0:
             n_prev = n
@@ -791,6 +811,14 @@ def sort_best(input_path, faster=False):
                 continue
             trash_img_list += img_list
 
+        # A narrow range of poses may need more faces than the scoring cap.
+        # Fill that remainder in sharpness order rather than discarding it.
+        group = yaws_sample_list[g]
+        final_img_list.extend(group[score_limit:quotas[g]])
+        trash_img_list.extend(group[max(score_limit, quotas[g]):])
+
+    if len(final_img_list) != target_count or len(final_img_list) + len(trash_img_list) != input_count:
+        raise RuntimeError("Incomplete face ranking. No files were moved.")
     return final_img_list, trash_img_list
 
 """
@@ -993,43 +1021,11 @@ def _sort_absdiff_image_paths(image_paths, is_sim, device, torch,
                     pass
 
 def final_process(input_path, img_list, trash_img_list):
-    if len(trash_img_list) != 0:
-        parent_input_path = input_path.parent
-        trash_path = parent_input_path / (input_path.stem + '_trash')
-        trash_path.mkdir (exist_ok=True)
-
-        io.log_info ("Trashing %d items to %s" % ( len(trash_img_list), str(trash_path) ) )
-
-        for filename in pathex.get_image_paths(trash_path):
-            Path(filename).unlink()
-
-        for i in io.progress_bar_generator( range(len(trash_img_list)), "Moving trash", leave=False):
-            src = Path (trash_img_list[i][0])
-            dst = trash_path / src.name
-            try:
-                src.rename (dst)
-            except:
-                io.log_info ('fail to trashing %s' % (src.name) )
-
-        io.log_info ("")
-
-    if len(img_list) != 0:
-        for i in io.progress_bar_generator( [*range(len(img_list))], "Renaming", leave=False):
-            src = Path (img_list[i][0])
-            dst = input_path / ('%.5d_%s' % (i, src.name ))
-            try:
-                src.rename (dst)
-            except:
-                io.log_info ('fail to rename %s' % (src.name) )
-
-        for i in io.progress_bar_generator( [*range(len(img_list))], "Renaming"):
-            src = Path (img_list[i][0])
-            src = input_path / ('%.5d_%s' % (i, src.name))
-            dst = input_path / ('%.5d%s' % (i, src.suffix))
-            try:
-                src.rename (dst)
-            except:
-                io.log_info ('fail to rename %s' % (src.name) )
+    renames = []
+    for index, item in enumerate(img_list):
+        src = Path(item[0])
+        renames.append((src, src.with_name(f'{index:05d}{src.suffix}')))
+    rename_faces(input_path, renames, [Path(item[0]) for item in trash_img_list])
 
 sort_func_methods = {
     'blur':        ("blur", sort_by_blur),
@@ -1066,6 +1062,8 @@ def main (input_path, sort_by_method=None):
         sort_by_method = key_list[id]
     else:
         sort_by_method = sort_by_method.lower()
+        sort_by_method = {'final-by-blur': 'final', 'final-by-size': 'final-fast'}.get(
+            sort_by_method, sort_by_method)
 
     desc, func = sort_func_methods[sort_by_method]
     img_list, trash_img_list = func(input_path)
