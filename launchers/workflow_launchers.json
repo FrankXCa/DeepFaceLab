@@ -2,7 +2,7 @@
   "feature": "P13-CURATED-WORKFLOW-LAUNCHERS",
   "phase": "PRE_BASELINE",
   "shared_launcher": "dfl.bat",
-  "note": "Machine-readable surface manifest for the curated workflow launchers (tests assert ledger completeness against this file; the full 56-reference disposition ledger with observed purpose, resource dependency and validation status lives in the private Phase-13 state doc). Every curated launcher is a thin wrapper that executes exactly: call \"<this-dir>\\dfl.bat\" <mapped arguments>; exit-code propagation is inherited. Paths inside mapped commands are relative to the repository root (dfl.bat sets the working directory).",
+  "note": "Fixed workflows in launchers/ use dfl.bat and project-relative paths. DeepFaceLab.bat at the project root adds an interactive menu. The reference entries below describe differences from the original Windows scripts.",
   "curated": [
     { "file": "extract-frames-src.bat", "group": "videoed", "forwarding": false, "purpose": "decode the data_src source video into raw frame images" },
     { "file": "extract-frames-dst-full-fps.bat", "group": "videoed", "forwarding": false, "purpose": "decode the data_dst target video into raw frame images at full frame rate" },
@@ -12,8 +12,8 @@
     { "file": "result-video-mp4.bat", "group": "videoed", "forwarding": false, "purpose": "encode merged faces into the final mp4 result video plus a lossless mask video" },
     { "file": "result-video-mp4-lossless.bat", "group": "videoed", "forwarding": false, "purpose": "encode merged faces into a lossless mp4 result video plus a lossless mask video" },
     { "file": "result-video-mov-lossless.bat", "group": "videoed", "forwarding": false, "purpose": "encode merged faces into a lossless mov result video plus a lossless mask video" },
-    { "file": "sort-faces-src.bat", "group": "sort", "forwarding": false, "purpose": "sort the aligned data_src faces with the CLI default method" },
-    { "file": "sort-faces-dst.bat", "group": "sort", "forwarding": false, "purpose": "sort the aligned data_dst faces with the CLI default method" },
+    { "file": "sort-faces-src.bat", "group": "sort", "forwarding": false, "purpose": "sort the aligned data_src faces by histogram similarity" },
+    { "file": "sort-faces-dst.bat", "group": "sort", "forwarding": false, "purpose": "sort the aligned data_dst faces by histogram similarity" },
     { "file": "faces-src-landmarks-debug.bat", "group": "util", "forwarding": false, "purpose": "draw detected landmark polygons on the aligned data_src faces" },
     { "file": "faces-src-save-metadata.bat", "group": "util", "forwarding": false, "purpose": "save faceset metadata for the aligned data_src faces" },
     { "file": "faces-src-restore-metadata.bat", "group": "util", "forwarding": false, "purpose": "restore faceset metadata for the aligned data_src faces" },
@@ -32,8 +32,8 @@
     { "file": "extract-faces-dst-manual-fix.bat", "group": "extract", "forwarding": false, "purpose": "extract aligned data_dst faces with S3FD, then open the manual-fix window for missed frames" },
     { "file": "extract-faces-dst-manual.bat", "group": "extract", "forwarding": false, "purpose": "extract aligned data_dst faces manually with the interactive window" },
     { "file": "extract-faces-dst-manual-reextract-debug.bat", "group": "extract", "forwarding": false, "purpose": "manually re-extract deleted aligned_debug frames for data_dst" },
-    { "file": "xseg-fetch-masks-src.bat", "group": "xseg", "forwarding": false, "purpose": "copy labeled data_src faces back from the XSeg working directory" },
-    { "file": "xseg-fetch-masks-dst.bat", "group": "xseg", "forwarding": false, "purpose": "copy labeled data_dst faces back from the XSeg working directory" },
+    { "file": "xseg-fetch-masks-src.bat", "group": "xseg", "forwarding": false, "purpose": "copy labeled data_src faces into aligned_xseg and prompt about deleting the originals" },
+    { "file": "xseg-fetch-masks-dst.bat", "group": "xseg", "forwarding": false, "purpose": "copy labeled data_dst faces into aligned_xseg and prompt about deleting the originals" },
     { "file": "xseg-apply-trained-masks-src.bat", "group": "xseg", "forwarding": false, "purpose": "apply masks predicted by the user-trained XSeg model to data_src faces" },
     { "file": "xseg-apply-trained-masks-dst.bat", "group": "xseg", "forwarding": false, "purpose": "apply masks predicted by the user-trained XSeg model to data_dst faces" },
     { "file": "xseg-apply-generic-masks-src.bat", "group": "xseg", "forwarding": false, "purpose": "apply masks predicted by a user-provided generic XSeg model to data_src faces; the model is a user-managed resource at resources/xseg_generic_model (host-local, untracked, never bundled or redistributed; no downloads) - P13-GENERIC-XSEG-RESOURCE-POLICY" },
@@ -53,14 +53,14 @@
     { "file": "merge-saehd.bat", "group": "merge", "forwarding": false, "purpose": "merge aligned data_dst faces with the SAEHD model into full-size faces (with masks)" }
   ],
   "excluded_references": [
-    { "reference_launcher": "1) clear workspace.bat", "disposition": "POST_BASELINE", "reason": "Pure cmd workspace reset with no application execution; no current CLI equivalent and outside the dfl.bat execution-boundary contract; workspace hygiene deferred to the distribution UX pass." },
-    { "reference_launcher": "10.misc) make CPU only.bat", "disposition": "REPLACE", "reason": "The packaged in-place tensorflow surgery is replaced by isolated runtime variants; launcher contract forbids any install/network/runtime mutation." },
+    { "reference_launcher": "1) clear workspace.bat", "disposition": "POST_BASELINE", "reason": "The menu creates missing workspace directories and keeps existing data. It has no reset command." },
+    { "reference_launcher": "10.misc) make CPU only.bat", "disposition": "REPLACE", "reason": "Choose a CPU runtime with dfl-setup-runtime.bat and --activate." },
     { "reference_launcher": "10.misc) start EBSynth.bat", "disposition": "DROP", "reason": "Third-party EbSynth application intentionally not bundled; users run their own EbSynth." },
-    { "reference_launcher": "4.1) data_src view aligned result.bat", "disposition": "POST_BASELINE", "reason": "Bundled XnViewMP viewer is not part of the current distribution surface; viewer substitution is user-side." },
-    { "reference_launcher": "5.1) data_dst view aligned results.bat", "disposition": "POST_BASELINE", "reason": "Bundled XnViewMP viewer is not part of the current distribution surface; viewer substitution is user-side." },
-    { "reference_launcher": "5.1) data_dst view aligned_debug results.bat", "disposition": "POST_BASELINE", "reason": "Bundled XnViewMP viewer is not part of the current distribution surface; viewer substitution is user-side." },
-    { "reference_launcher": "5.XSeg) data_src mask - edit.bat", "disposition": "REPRODUCE_BEHAVIOR", "reason": "The generic packaged CLI reproduces the historical editor workflow as: dfl.bat xseg editor --input-dir workspace\\data_src\\aligned. A dedicated fixed-path wrapper would duplicate that supported entrypoint." },
-    { "reference_launcher": "5.XSeg) data_dst mask - edit.bat", "disposition": "REPRODUCE_BEHAVIOR", "reason": "The generic packaged CLI reproduces the historical editor workflow as: dfl.bat xseg editor --input-dir workspace\\data_dst\\aligned. A dedicated fixed-path wrapper would duplicate that supported entrypoint." },
-    { "reference_launcher": "5.XSeg) train.bat", "disposition": "RESOURCE_GATED", "reason": "Requires external user-supplied pretraining data passed explicitly through --pretraining-data-dir; no dataset is bundled or downloaded. The generic dfl.bat train surface provides this path contract, so a dedicated fixed-resource launcher is not shipped." }
+    { "reference_launcher": "4.1) data_src view aligned result.bat", "disposition": "POST_BASELINE", "reason": "The menu opens the corresponding folder in Windows Explorer. XnViewMP is optional." },
+    { "reference_launcher": "5.1) data_dst view aligned results.bat", "disposition": "POST_BASELINE", "reason": "The menu opens the corresponding folder in Windows Explorer. XnViewMP is optional." },
+    { "reference_launcher": "5.1) data_dst view aligned_debug results.bat", "disposition": "POST_BASELINE", "reason": "The menu opens the corresponding folder in Windows Explorer. XnViewMP is optional." },
+    { "reference_launcher": "5.XSeg) data_src mask - edit.bat", "disposition": "REPRODUCE_BEHAVIOR", "reason": "The XSeg menu runs dfl.bat xseg editor --input-dir workspace\\data_src\\aligned." },
+    { "reference_launcher": "5.XSeg) data_dst mask - edit.bat", "disposition": "REPRODUCE_BEHAVIOR", "reason": "The XSeg menu runs dfl.bat xseg editor --input-dir workspace\\data_dst\\aligned." },
+    { "reference_launcher": "5.XSeg) train.bat", "disposition": "RESOURCE_GATED", "reason": "The XSeg menu trains on labeled faces or masks. Only the original pretraining option requires external data supplied via --pretraining-data-dir." }
   ]
 }

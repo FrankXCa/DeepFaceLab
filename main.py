@@ -10,6 +10,16 @@ if __name__ == "__main__":
     _merger_owner_run_token = _os.environ.pop(
         _MERGER_OWNER_RUN_TOKEN_ENV, None)
 
+    if _sys.argv[1:] == ["--menu"] and _merger_owner_run_token is None:
+        from scripts import workflow_menu
+
+        _sys.exit(workflow_menu.run())
+
+    # Keep the command line, menu workflows and environment report on the same tools.
+    _media = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "tools", "ffmpeg")
+    if all(_os.path.isfile(_os.path.join(_media, name)) for name in ("ffmpeg.exe", "ffprobe.exe")):
+        _os.environ["PATH"] = _media + _os.pathsep + _os.environ.get("PATH", "")
+
     if _sys.argv[1:2] == ["envreport"]:
         try:
             from scripts import envreport as _envreport
@@ -25,7 +35,6 @@ if __name__ == "__main__":
     multiprocessing.set_start_method("spawn")
 
     from core.leras import nn
-    nn.initialize_main_env()
     import os
     import sys
     import time
@@ -71,7 +80,8 @@ if __name__ == "__main__":
 
     exit_code = 0
     
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        epilog="On Windows, run DeepFaceLab.bat without arguments to open the workflow menu.")
     subparsers = parser.add_subparsers()
 
     def process_extract(arguments):
@@ -98,14 +108,14 @@ if __name__ == "__main__":
     p.add_argument('--detector', dest="detector", choices=['s3fd','manual'], default=None, help="Type of detector.")
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir", help="Input directory. A directory containing the files you wish to process.")
     p.add_argument('--output-dir', required=True, action=fixPathAction, dest="output_dir", help="Output directory. This is where the extracted files will be stored.")
-    p.add_argument('--output-debug', action="store_true", dest="output_debug", default=None, help="Writes debug images to <output-dir>_debug\ directory.")
-    p.add_argument('--no-output-debug', action="store_false", dest="output_debug", default=None, help="Don't writes debug images to <output-dir>_debug\ directory.")
+    p.add_argument('--output-debug', action="store_true", dest="output_debug", default=None, help="Write debug images to <output-dir>_debug.")
+    p.add_argument('--no-output-debug', action="store_false", dest="output_debug", default=None, help="Skip writing debug images to <output-dir>_debug.")
     p.add_argument('--face-type', dest="face_type", choices=['half_face', 'full_face', 'whole_face', 'head', 'mark_only'], default=None)
     p.add_argument('--max-faces-from-image', type=int, dest="max_faces_from_image", default=None, help="Max faces from image.")    
     p.add_argument('--image-size', type=int, dest="image_size", default=None, help="Output image size.")
     p.add_argument('--jpeg-quality', type=int, dest="jpeg_quality", default=None, help="Jpeg quality.")    
     p.add_argument('--manual-fix', action="store_true", dest="manual_fix", default=False, help="Enables manual extract only frames where faces were not recognized.")
-    p.add_argument('--manual-output-debug-fix', action="store_true", dest="manual_output_debug_fix", default=False, help="Performs manual reextract input-dir frames which were deleted from [output_dir]_debug\ dir.")
+    p.add_argument('--manual-output-debug-fix', action="store_true", dest="manual_output_debug_fix", default=False, help="Manually re-extract input frames whose debug images were deleted from <output-dir>_debug.")
     p.add_argument('--manual-window-size', type=int, dest="manual_window_size", default=1368, help="Manual fix window size. Default: 1368.")
     p.add_argument('--cpu-only', action="store_true", dest="cpu_only", default=False, help="Extract on CPU..")
     p.add_argument('--force-gpu-idxs', dest="force_gpu_idxs", default=None, help="Force to choose GPU indexes separated by comma.")
@@ -434,6 +444,9 @@ if __name__ == "__main__":
         parser.error(
             "the merger owner token environment requires "
             "--require-owner-run-token")
+    # Help and argument errors do not need a GPU or a writable driver cache.
+    if arguments.func is not bad_args:
+        nn.initialize_main_env()
     arguments.func(arguments)
 
     if exit_code == 0:

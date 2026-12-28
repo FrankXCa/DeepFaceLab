@@ -150,7 +150,8 @@ if not exist "scripts\runtime_entry.py" goto :dfl-no-entry
 exit /b %ERRORLEVEL%
 
 :dfl-no-selector
-echo dfl: [DFL_SELECTOR_MISSING] no active runtime selected: runtime\active-runtime.txt is missing. Run launchers\dfl-setup-runtime.bat ^<variant^> to build and activate a runtime first. >&2
+echo dfl: [DFL_SELECTOR_MISSING] no active runtime selected: runtime\active-runtime.txt is missing. >&2
+echo Run launchers\dfl-setup-runtime.bat cpu-gui --activate from the project folder. For NVIDIA CUDA use cuda-gui instead. >&2
 exit /b 2
 
 :dfl-selector-invalid-size
