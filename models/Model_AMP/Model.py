@@ -178,6 +178,7 @@ Torch deviations (documented, numerics unchanged):
 """
 
 import multiprocessing
+import os
 
 import numpy as np
 import onnx
@@ -198,6 +199,7 @@ class AMPModel(ModelBase):
 
     #override
     def on_initialize_options(self):
+        saved_gan_power = self.options.get('gan_power')
         default_resolution         = self.options['resolution']         = self.load_or_def_option('resolution', 224)
         default_face_type          = self.options['face_type']          = self.load_or_def_option('face_type', 'wf')
         default_models_opt_on_gpu  = self.options['models_opt_on_gpu']  = self.load_or_def_option('models_opt_on_gpu', True)
@@ -288,6 +290,7 @@ class AMPModel(ModelBase):
             self.options['clipgrad'] = io.input_bool ("Enable gradient clipping", default_clipgrad, help_message="Gradient clipping reduces chance of model collapse, sacrificing speed of training.")
 
         self.gan_model_changed = (default_gan_patch_size != self.options['gan_patch_size']) or (default_gan_dims != self.options['gan_dims'])
+        self._gan_enabled_on_resume = ask_override and saved_gan_power == 0 and self.options['gan_power'] != 0
 
     #override
     def on_initialize(self):
@@ -1107,35 +1110,22 @@ class AMPModel(ModelBase):
                     self.GAN_opt.get_update_op(agged)()
                     plan.sync_from_canonical()
 
-        # Loading/initializing all models/optimizers weights (the
-        # official 536-546 loop; Phase 4/5 strict policy: a missing
-        # required component file on resume fails explicitly instead
-        # of the official silent re-initialization — the OFFICIAL
-        # intentional re-init rule below is preserved. GAN_opt joins
-        # the GAN in the official gan_model_changed re-init set: the
-        # official loop only names the GAN, but the stale GAN_opt
-        # file then fails the official `do_init = not load_weights(
-        # ...)` fallback and the official silently re-initializes
-        # it — under the strict load policy (no fallback) the same
-        # official outcome (a changed discriminator gets a FRESH
-        # optimizer state) is preserved by re-initializing GAN_opt
-        # explicitly (the Phase 6B SAEHD precedent))
+        # A disabled GAN may still have a saved pair. Reuse it strictly
+        # unless the discriminator dimensions changed. Never repair half a pair.
+        new_gan = getattr(self, '_gan_enabled_on_resume', False) and not any(
+            os.path.lexists(self.get_strpath_storage_for_file(f))
+            for f in ('GAN.npy', 'GAN_opt.npy'))
         for model, filename in io.progress_bar_generator(self.model_filename_list, "Initializing models"):
             do_init = self.is_first_run()
             if self.is_training and gan_power != 0 and model in (self.GAN, self.GAN_opt):
-                if self.gan_model_changed:
+                if self.gan_model_changed or new_gan:
                     do_init = True
-            if not do_init:
-                if not self.is_first_run():
-                    file_path = self.get_strpath_storage_for_file(filename)
-                    import os
-                    if not os.path.exists(file_path):
-                        raise FileNotFoundError(
-                            f"required component file missing on resume: {file_path}")
-                do_init = not model.load_weights( self.get_strpath_storage_for_file(filename) )
-
             if do_init:
                 model.init_weights()
+            else:
+                file_path = self.get_strpath_storage_for_file(filename)
+                if not model.load_weights(file_path):
+                    raise FileNotFoundError(f"required component file missing on resume: {file_path}")
 
         ###############
 

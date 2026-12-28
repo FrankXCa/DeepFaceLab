@@ -169,6 +169,7 @@ the migrated Phases 3F/3E2 foundations (nothing duplicated here).
 """
 
 import multiprocessing
+import os
 
 import numpy as np
 import onnx
@@ -177,6 +178,7 @@ import torch
 from core import mathlib
 from core.interact import interact as io
 from core.leras import nn
+from core.leras.checkpoint import CheckpointLoadError
 from facelib import FaceType
 from models import ModelBase
 from models.ModelBase import SkippedGeneratorStep
@@ -189,6 +191,7 @@ class SAEHDModel(ModelBase):
 
     #override
     def on_initialize_options(self):
+        saved_options = self.options.copy()
         device_config = nn.getCurrentDeviceConfig()
 
         lowest_vram = 2
@@ -236,6 +239,7 @@ class SAEHDModel(ModelBase):
         default_pretrain           = self.options['pretrain']           = self.load_or_def_option('pretrain', False)
 
         ask_override = self.ask_override()
+        self._resume_options = saved_options if ask_override else {}
         if self.is_first_run() or ask_override:
             self.ask_autobackup_hour()
             self.ask_write_preview_history()
@@ -377,6 +381,15 @@ Examples: df, liae, df-d, df-ud, liae-ud, ...
             self.validate_pretraining_data()
 
         self.gan_model_changed = (default_gan_patch_size != self.options['gan_patch_size']) or (default_gan_dims != self.options['gan_dims'])
+        if (self.options['pretrain'] and self.gan_model_changed and ask_override
+                and os.path.lexists(self.get_strpath_storage_for_file('GAN.npy'))):
+            # Pretraining never saves GAN weights. Keep their stored dimensions
+            # so a later resume can load the existing discriminator.
+            self.options['gan_patch_size'] = default_gan_patch_size
+            self.options['gan_dims'] = default_gan_dims
+            self.gan_model_changed = False
+            io.log_info("Keeping the saved GAN dimensions during pretraining. "
+                        "Change them when you disable pretraining.")
 
         self.pretrain_just_disabled = (default_pretrain == True and self.options['pretrain'] == False)
 
@@ -440,8 +453,20 @@ Examples: df, liae, df-d, df-ud, liae-ud, ...
         d_dims = self.options['d_dims']
         d_mask_dims = self.options['d_mask_dims']
         self.pretrain = self.options['pretrain']
+        # Ending pretraining resets the iteration, but the other checkpoint
+        # components still belong to a resume and must load strictly.
+        first_run = self.is_first_run()
+        initialize = set()
+        retained_optimizers = {}
+
+        def load_required(component, filename):
+            path = self.get_strpath_storage_for_file(filename)
+            if not component.load_weights(path):
+                raise FileNotFoundError(f"required component file missing on resume: {path}")
+
         if self.pretrain_just_disabled:
             self.set_iter(0)
+            initialize.update(('inter.npy',) if 'df' in archi_type else ('inter_AB.npy', 'inter_B.npy'))
 
         adabelief = self.options['adabelief']
 
@@ -613,19 +638,58 @@ Examples: df, liae, df-d, df-ud, liae-ud, ...
             if gan_power != 0:
                 _bind_official_names(self.D_src)
 
-            self.src_dst_opt = OptimizerClass(lr=lr, lr_dropout=lr_dropout, lr_cos=lr_cos, clipnorm=clipnorm, name='src_dst_opt')
-            self.src_dst_opt.initialize_variables (self.src_dst_saveable_weights, vars_on_cpu=optimizer_vars_on_cpu, lr_dropout_on_cpu=self.options['lr_dropout']=='cpu')
-            self.model_filename_list += [ (self.src_dst_opt, 'src_dst_opt.npy') ]
+            previous = getattr(self, '_resume_options', {})
 
-            if self.options['true_face_power'] != 0:
-                self.D_code_opt = OptimizerClass(lr=lr, lr_dropout=lr_dropout, lr_cos=lr_cos, clipnorm=clipnorm, name='D_code_opt')
-                self.D_code_opt.initialize_variables ( self.code_discriminator.get_weights(), vars_on_cpu=optimizer_vars_on_cpu, lr_dropout_on_cpu=self.options['lr_dropout']=='cpu')
-                self.model_filename_list += [ (self.D_code_opt, 'D_code_opt.npy') ]
+            def reactivate(discriminator, weights, optimizer):
+                pair = (weights, optimizer)
+                present = [os.path.lexists(self.get_strpath_storage_for_file(f)) for f in pair]
+                if not any(present):
+                    initialize.update(pair)
+                elif all(present):
+                    # The optimizer selection may have changed while this
+                    # discriminator was disabled. Its own file is authoritative.
+                    retained_optimizers[optimizer] = discriminator
+                else:
+                    missing = self.get_strpath_storage_for_file(pair[present.index(False)])
+                    raise FileNotFoundError(f"required component file missing on resume: {missing}")
 
             if gan_power != 0:
-                self.D_src_dst_opt = OptimizerClass(lr=lr, lr_dropout=lr_dropout, lr_cos=lr_cos, clipnorm=clipnorm, name='GAN_opt')
-                self.D_src_dst_opt.initialize_variables ( self.D_src.get_weights(), vars_on_cpu=optimizer_vars_on_cpu, lr_dropout_on_cpu=self.options['lr_dropout']=='cpu')#+self.D_src_x2.get_weights()
-                self.model_filename_list += [ (self.D_src_dst_opt, 'GAN_opt.npy') ]
+                if self.gan_model_changed:
+                    initialize.update(('GAN.npy', 'GAN_opt.npy'))
+                elif previous.get('gan_power') == 0 or previous.get('pretrain'):
+                    reactivate(self.D_src, 'GAN.npy', 'GAN_opt.npy')
+            if self.options['true_face_power'] != 0 and previous.get('true_face_power') == 0:
+                reactivate(self.code_discriminator, 'code_discriminator.npy', 'D_code_opt.npy')
+
+            old_adabelief = previous.get('adabelief')
+            switch_optimizer = old_adabelief in (True, False) and old_adabelief != adabelief
+
+            def validate_other_optimizer(name, weights):
+                other = nn.RMSprop if adabelief else nn.AdaBelief
+                saved = other(name=name)
+                saved.initialize_variables(weights)
+                load_required(saved, name + '.npy')
+                io.log_info(f"{name}: verified saved {other.__name__} state. "
+                            f"Starting fresh {OptimizerClass.__name__} optimizer state.")
+
+            def make_optimizer(name, weights):
+                filename = name + '.npy'
+                if switch_optimizer and filename not in initialize and filename not in retained_optimizers:
+                    # The two algorithms use incompatible slots. Validate
+                    # the previous state before allocating the replacement.
+                    validate_other_optimizer(name, weights)
+                    initialize.add(filename)
+                opt = OptimizerClass(lr=lr, lr_dropout=lr_dropout, lr_cos=lr_cos, clipnorm=clipnorm, name=name)
+                opt.initialize_variables(weights, vars_on_cpu=optimizer_vars_on_cpu,
+                                         lr_dropout_on_cpu=self.options['lr_dropout']=='cpu')
+                self.model_filename_list.append((opt, filename))
+                return opt
+
+            self.src_dst_opt = make_optimizer('src_dst_opt', self.src_dst_saveable_weights)
+            if self.options['true_face_power'] != 0:
+                self.D_code_opt = make_optimizer('D_code_opt', self.code_discriminator.get_weights())
+            if gan_power != 0:
+                self.D_src_dst_opt = make_optimizer('GAN_opt', self.D_src.get_weights())
 
         if self.is_training:
             # Adjust batch size for multiple GPU
@@ -1531,50 +1595,25 @@ Examples: df, liae, df-d, df-ud, liae-ud, ...
             self._D_src_dst_train = _D_src_dst_train
             self._prepare_targets = _prepare_targets
 
-        # Loading/initializing all models/optimizers weights (the
-        # official 637-657 loop; Phase 4/5 strict policy: a missing
-        # required component file on resume fails explicitly instead of
-        # the official silent re-initialization — the OFFICIAL
-        # intentional re-init rules below are preserved. GAN_opt joins
-        # D_src in the official gan_model_changed re-init set: the
-        # official loop only names D_src, but the stale GAN_opt file
-        # then fails the official `do_init = not load_weights(...)`
-        # fallback and the official silently re-initializes it — under
-        # the strict load policy (no fallback) the same official
-        # outcome (a changed discriminator gets a FRESH optimizer
-        # state) is preserved by re-initializing GAN_opt explicitly)
+        # Only the declared option transitions above may introduce fresh
+        # components on resume. All remaining files must still be valid.
         for model, filename in io.progress_bar_generator(self.model_filename_list, "Initializing models"):
-            if self.pretrain_just_disabled:
-                do_init = False
-                if 'df' in archi_type:
-                    if model == self.inter:
-                        do_init = True
-                elif 'liae' in archi_type:
-                    if model == self.inter_AB or model == self.inter_B:
-                        do_init = True
-            else:
-                do_init = self.is_first_run()
-                if self.is_training and gan_power != 0 and model in (self.D_src, self.D_src_dst_opt):
-                    # the optimizer's official display name is 'GAN_opt'
-                    # (its file is GAN_opt.npy); its Python attribute is
-                    # D_src_dst_opt (official naming)
-                    if self.gan_model_changed:
-                        do_init = True
-
-            if not do_init:
-                if not model.load_weights( self.get_strpath_storage_for_file(filename) ):
-                    if not self.is_first_run():
-                        # Phase 4/5 strict policy (documented): the
-                        # official `do_init = not load_weights(...)`
-                        # silent re-initialization on a missing file is
-                        # NOT reproduced on resume
-                        raise FileNotFoundError(
-                            f"required component file missing on resume: "
-                            f"{self.get_strpath_storage_for_file(filename)}")
-                    do_init = True
-
-            if do_init:
+            if first_run or filename in initialize:
                 model.init_weights()
+            elif filename in retained_optimizers:
+                # Saveable validates all keys, dtypes and shapes before
+                # copying any tensors. Try the other layout only for an
+                # explicitly reactivated pair, after loading its weights.
+                try:
+                    load_required(model, filename)
+                except CheckpointLoadError:
+                    pass
+                else:
+                    continue
+                validate_other_optimizer(model.name, retained_optimizers[filename].get_weights())
+                model.init_weights()
+            else:
+                load_required(model, filename)
 
         ###############
 
