@@ -226,6 +226,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -1009,13 +1010,22 @@ def ensure_media_tools(repo_root: Path) -> None:
             _download_verified(FFMPEG, archive)
             members = {name: f"bin/{name}" for name in names}
             members["LICENSE-ffmpeg.txt"] = "LICENSE"
-            with zipfile.ZipFile(archive) as bundle:
+            # Windows preserves permissions on rename. Stage files beside their
+            # targets so they inherit access from the project's media directory.
+            with zipfile.ZipFile(archive) as bundle, ExitStack() as cleanup:
+                staged = {}
                 for name, member in members.items():
-                    with bundle.open(f"{archive.stem}/{member}") as src, (Path(tmp) / name).open("wb") as dst:
+                    with (
+                        bundle.open(f"{archive.stem}/{member}") as src,
+                        tempfile.NamedTemporaryFile(dir=folder, delete=False) as dst,
+                    ):
+                        part = Path(dst.name)
+                        cleanup.callback(part.unlink, missing_ok=True)
+                        staged[folder / name] = part
                         shutil.copyfileobj(src, dst, 1024 * 1024)
-            for name in members:
-                if not (folder / name).exists():
-                    (Path(tmp) / name).rename(folder / name)
+                for target, part in staged.items():
+                    if not target.exists():
+                        part.rename(target)
     except (OSError, KeyError, zipfile.BadZipFile) as exc:
         raise BuilderError("ffmpeg", f"could not install video tools: {type(exc).__name__}") from exc
 
