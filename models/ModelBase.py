@@ -244,7 +244,8 @@ class ModelBase(object):
         self.batch_size = self.load_or_def_option('batch_size', 1)
         #####
 
-        io.input_skip_pending()
+        if self.is_training or not silent_start:
+            io.input_skip_pending()
         self.on_initialize_options()
 
         if self._default_options_autosave and self.is_first_run():
