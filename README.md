@@ -1,78 +1,77 @@
-# DeepFaceLab modernization
+# DeepFaceLab for Windows
 
-This branch modernizes the Windows package and execution boundary for DeepFaceLab. It uses generated, versioned Python runtimes instead of an in-place embedded environment, routes application commands through one launcher, and keeps user data and externally supplied resources outside the generated runtime.
+**Double-click [DeepFaceLab.bat](DeepFaceLab.bat) in the project folder.** The menu shows the active runtime. Enter a number or letter and press Enter. Use `0` to go back or quit, and `L` to switch languages.
 
-The current package/runtime contract has been validated on the current Windows development environment and its current generated runtimes. That evidence is not a general release-portability certification. Clean-machine, different-user, moved-install, path-with-spaces, archive, fresh-extraction, and offline reconstruction scenarios are not yet qualified.
+**繁體中文**　請在專案根目錄雙擊 `DeepFaceLab.bat`。輸入 `L` 切換語言，`1` 建立缺少的工作目錄並保留原檔，`R` 檢查環境。一般操作直接使用專案內的程式及執行環境。
 
-See [DISTRIBUTION.md](DISTRIBUTION.md) for the complete runtime, launcher, workspace, resource, workflow-availability, and support contract.
+If the menu reports a missing runtime, follow [First setup](#first-setup). An existing installation can go straight to the menu.
 
-## Quick start
+## From video to result
 
-From a Windows `cmd.exe` prompt at the repository root, construct and activate one runtime variant:
+| Key | Action |
+| --- | --- |
+| `1` | Create missing `workspace\data_src`, `workspace\data_dst` and `workspace\model` folders. Existing data stays in place. |
+| `F` | Open `workspace` in Explorer. Place one source video and one destination video here, for example `data_src.mp4` and `data_dst.mp4`. Keep just one video per stem. |
+| `2`, `3` | Extract source frames and full-rate destination frames. Repeating extraction replaces existing frames with the selected extension. |
+| `4`, `5` | Extract and review source and destination faces. Use the submenus for manual corrections, sorting and faceset tools. Aligned faces go into each side's `aligned` folder. |
+| `X` | Edit masks, train XSeg or apply masks. XSeg Editor requires a GUI runtime. |
+| `6` | Train or resume SAEHD, AMP or Quick96. Choose a model and device at the console. The training preview uses OpenCV. Press S to save or Enter to finish. |
+| `7` | Merge with the matching model. Output goes to `workspace\data_dst\merged` and `workspace\data_dst\merged_mask`. |
+| `8` | Write the result and mask videos. For MP4 these are `workspace\result.mp4` and `workspace\result_mask.mp4`. |
+| `E` | Export SAEHD or AMP to DFM. Quick96 supports training and masked merging only. |
+| `V`, `R` | Cut videos or denoise destination frames with `V`. Run environment checks with `R`. |
+
+Keep a backup before sorting, denoising or removing masks. A few menu choices affect existing files.
+
+- `5` → `9` starts another extraction before manual corrections. For selected frames, remove their images from `aligned_debug` and choose `5` → `10`.
+- XSeg **Fetch** copies labeled faces into the sibling `aligned_xseg` directory. Fetching labels and packing a training faceset both keep the originals by default. Unpacking a trusted `faceset.pak` replaces matching files and removes the packed copy after extraction.
+- Cutting a video creates a file with `_cut` in its name. To use it for extraction, move the original aside and rename the cut file to `data_src` or `data_dst` with its extension.
+
+## First setup
+
+Use 64-bit Windows with the Microsoft Visual C++ 2015–2022 x64 runtime. Video workflows use `ffmpeg.exe` and `ffprobe.exe`. Put both in `tools\ffmpeg\` under the project or make them available on `PATH`. A complete project-local pair takes priority for this process.
+
+Choose one runtime. The CUDA variants also require an NVIDIA GPU and compatible driver.
+
+| Runtime | Torch | XSeg Editor |
+| --- | --- | --- |
+| `cuda-gui` | CUDA | Yes |
+| `cuda-nogui` | CUDA | No |
+| `cpu-gui` | CPU | Yes |
+| `cpu-nogui` | CPU | No |
+
+For a fresh checkout, use CPython 3.11 or newer to run the setup helper from a Windows command prompt. Substitute the variant you want.
 
 ```bat
 launchers\dfl-setup-runtime.bat cuda-gui --activate
+DeepFaceLab.bat --self-test
+DeepFaceLab.bat envreport --verify
 ```
 
-Runtime construction is a developer/build operation and requires suitable host tooling. Once a runtime is built and selected, normal application commands use only that packaged runtime's Python interpreter; they do not fall back to system Python.
+Setup uses pinned dependencies. For offline setup with prepared inputs, pass `--offline --offline-inputs "<input-directory>"`. Setup also accepts `--artifact-cache "<cache-directory>"`. To select the setup interpreter, set `DFL_SETUP_PYTHON` to a Python executable. The helper still needs `py -3` or `python` on `PATH` to validate that setting.
 
-Inspect the application surface and verify the selected package:
+The selected interpreter lives in `runtime\versions`. Activation verifies the runtime and sets `runtime\active-runtime.txt`. Use the setup helper to switch variants. Keep these generated files separate from your data and avoid installing extra packages into a runtime. Normal application commands use only the selected interpreter. ONNX Runtime currently runs inference on the CPU in all four variants.
+
+## Command line
+
+Arguments to `DeepFaceLab.bat` go directly to [the shared launcher](launchers/dfl.bat). It resolves relative paths from the project root and returns the command's exit code. Quote paths containing spaces.
 
 ```bat
-launchers\dfl.bat --help
-launchers\dfl.bat --self-test
-launchers\dfl-envreport.bat --verify
+DeepFaceLab.bat --help
+DeepFaceLab.bat train --help
+DeepFaceLab.bat xseg editor --input-dir "workspace\data_src\aligned"
+DeepFaceLab.bat facesettool enhance --input-dir "workspace\data_src\aligned"
 ```
 
-`--self-test` is a focused bootstrap diagnostic. `dfl-envreport.bat --verify` checks the current environment, external prerequisites, and runtime consistency. Neither command replaces the test suite or release-portability qualification.
+[Individual batch files](launchers/) remain available. The fixed training scripts use `--no-preview --silent-start` to resume the most recent model of that type. Initial setup can still prompt. The fixed sorting scripts use histogram sorting. Use the menu for interactive training or a choice of sorting method. To cut a different file, drop it on `launchers\cut-video.bat`.
 
-## Runtime variants
+Use `--non-interactive --worker-count 1` to skip the interactive merge window and use one worker. The console can still prompt for the model, device and merge settings. Give the input frames, output images and output masks distinct directories. Basic masked merging leaves super-resolution off. Enabling it uses FaceEnhancer.
 
-| Variant | Compute | GUI workflows |
-| --- | --- | --- |
-| `cpu-nogui` | CPU Torch; CUDA unavailable | No |
-| `cpu-gui` | CPU Torch; CUDA unavailable | Yes |
-| `cuda-nogui` | CUDA-enabled Torch for supported NVIDIA environments | No |
-| `cuda-gui` | CUDA-enabled Torch for supported NVIDIA environments | Yes |
+## Optional model data
 
-Choose a GUI variant for XSeg Editor and other supported PyQt workflows. The CUDA variants require a compatible NVIDIA GPU and driver; no particular GPU model is a general requirement.
+- Ordinary XSeg training uses labeled faces or masks in the aligned folders. Manual editing works without a pretrained model.
+- Generic XSeg application uses a compatible `XSeg_256.npy` and optional `XSeg_data.dat` in `resources\xseg_generic_model`. To choose a different directory, use `DeepFaceLab.bat xseg apply --input-dir "<aligned>" --model-dir "<model>"`.
+- For SAEHD or XSeg pretraining, use `train` with `--pretraining-data-dir "<directory>"` and enable pretraining in the model options. Supply a top-level `faceset.pak` or flat lowercase `.jpg` DFL face files. Each usable face needs a recognized face type and 68 finite two-dimensional landmarks.
+- Quick96 can take initial weights via `--pretrained-model-dir`. AMP has no external dataset-pretraining option.
 
-## Host prerequisites
-
-- 64-bit Windows and the Microsoft Visual C++ 2015–2022 x64 runtime.
-- `ffmpeg` and `ffprobe` available through `PATH`; they are not bundled. `PATH` order selects the executables used.
-- A compatible NVIDIA driver and GPU only for `cuda-*` variants.
-- Host Python/build tooling only when constructing runtimes, not for normal application launch.
-
-Historical avecl/OpenCL setup is not a prerequisite of the current production runtime contract.
-
-## Workspace and external resources
-
-The workspace is user-managed data. Launchers commonly use:
-
-```text
-workspace\data_src
-workspace\data_dst
-workspace\model
-```
-
-Runtime construction does not package faces, source or destination media, checkpoints, previews, training history, or other workspace content. Individual workflows may create output or model directories when invoked.
-
-Some features require resources that are deliberately not bundled:
-
-- Automated Generic-XSeg mask application requires a compatible user-supplied model directory.
-- SAEHD and XSeg pretraining, when enabled, require a user-supplied pretraining dataset.
-
-Manual XSeg mask editing is different: it needs aligned user face data and a GUI runtime, but it does not need Generic-XSeg weights or a pretraining dataset.
-
-## Workflow availability
-
-The current packaged surface covers the primary extraction, sorting, faceset, XSeg, SAEHD/AMP/Quick96 training and merge, SAEHD/AMP export, and result-video workflows. Some historical package workflows have different availability:
-
-- Quick96 training and masked merging are available through `launchers\train-quick96.bat` and `launchers\merge-quick96.bat`. Quick96 DFM export is not supported.
-- FaceEnhancer-backed source faceset enhancement is available through `launchers\faces-src-enhance.bat`. Advanced device selection remains available through `launchers\dfl.bat facesettool enhance --input-dir <dir>` and its existing device options.
-- Masked-merger super-resolution is supported when enabled. Normal/basic merge configurations continue to default to zero super-resolution.
-- XSeg training with pretraining mode requires explicitly supplied external pretraining data.
-- Third-party and convenience applications such as EbSynth and bundled viewers are not included.
-
-See [DISTRIBUTION.md](DISTRIBUTION.md#workflow-availability) for the detailed current workflow boundary.
+Keep user media, checkpoints, optional models and machine-specific settings outside Git. The [license](LICENSE) covers the project. Check the terms for any separately obtained tools or model data.
