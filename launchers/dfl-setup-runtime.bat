@@ -1,129 +1,9 @@
 @echo off
-rem ============================================================================
-rem dfl-setup-runtime.bat - explicit developer setup/build helper (Phase 13).
-rem
-rem This is a DEVELOPER/build helper, not a Python-free bootstrap:
-rem runtime construction requires a host CPython >= 3.11 (the builder's
-rem documented source floor). The assembled runtime bundles its own
-rem standalone CPython 3.12.11 and never needs host Python at run time.
-rem
-rem Host interpreter selection (deterministic policy):
-rem   * Explicit %DFL_SETUP_PYTHON%: PATH DATA, never command text. It
-rem     must be the path of ONE existing host interpreter executable
-rem     (.exe) - no command plus arguments, no shell fragment, no quoted
-rem     command expression, no pipe/redirection, no environment-variable
-rem     expression, no batch wrapper (a .bat/.cmd override would be
-rem     command text, which this helper cannot validate safely in cmd;
-rem     the authoritative Phase-13 contract only requires a host
-rem     CPython >= 3.11, which a python.exe path provides). Before any
-rem     byte of the value may appear in an executable position it is
-rem     validated AS DATA by a fixed validator program run in a child of
-rem     a discovered automatic candidate (the value crosses only the
-rem     environment, which the child reads - this process never expands
-rem     it). The value is rejected when it is empty, contains any of the
-rem     characters " & | < > ^ % ! ( ) ; CR LF, does not end in .exe, or
-rem     does not exist as a file. With no automatic candidate available
-rem     the override cannot be validated and is rejected - the value is
-rem     still never expanded. A validated value is expanded exactly once
-rem     into DFLS_OVR and used only as a safely quoted executable path;
-rem     every override host invocation is a DIRECT execution of that
-rem     quoted path (no CALL, no child cmd, no reconstructed command
-rem     string). An explicit override that fails validation, whose probe
-rem     fails, or that is below the 3.11 floor fails TERMINALLY
-rem     (exit 3 / exit 4): there is no fallback to automatic discovery
-rem     for an explicit override.
-rem   * Special value `none`: documented test/CI escape; the value is
-rem     recognized by the data-space validator (the child interpreter
-rem     compares the environment variable byte-for-byte - no part of
-rem     the value is ever parsed by this process) and the run then
-rem     fails with the no-host-Python error (exit 3). It is not a
-rem     usable host.
-rem   * Automatic candidates, tried in order: `py -3`, then `python` on
-rem     PATH (the Windows Store alias cannot run a real interpreter and
-rem     fails the probe, so it is never selected). These are
-rem     LAUNCHER-OWNED fixed command forms (literal text; never
-rem     caller-controlled command strings):
-rem       - probe exit 0  = candidate executes;
-rem       - floor exit 0  = candidate meets the >= 3.11 source floor;
-rem       - floor exit 3  = candidate executes but is below the floor;
-rem       - any other exit code = candidate execution/probe failure.
-rem     A candidate that fails to probe, or is below the floor, is SKIPPED
-rem     and the next automatic candidate is tried (the Phase-13 plan does
-rem     not make below-floor terminal for automatic discovery). If every
-rem     automatic candidate is exhausted: exit 4 when at least one candidate
-rem     was below the floor (its version is reported), else exit 3.
-rem   Exact exit-code equality is used throughout; ERRORLEVEL range
-rem   semantics (which would misclassify probe failures as "too old") are
-rem   never used.
-rem Host execution design (injection-safe):
-rem   * Automatic-candidate PROBE, FLOOR and VERSION-CAPTURE run in a
-rem     child cmd process (`cmd /c py -3 -I -B -c "<fixed code>"` /
-rem     `cmd /c python -I -B -c "<fixed code>"`): the child command line
-rem     is launcher-owned fixed text - no caller-controlled data ever
-rem     crosses it.
-rem   * The override host is a prevalidated .exe path: its probe, floor
-rem     and builder invocations are DIRECT executions of
-rem     `"%DFLS_OVR%" -I -B ...` in this process (a spawned child for a
-rem     real executable; the value contains no quote, no metacharacter,
-rem     no %, by construction of the validation, so the quoted expansion
-rem     is inert).
-rem   * The BUILDER invocation runs DIRECTLY in this process on one of
-rem     sixteen literal lines (eight per host kind). A value variable is
-rem     substituted into the selected line exactly once: cmd expands each
-rem     command line exactly once and never re-scans substituted text, so
-rem     a value that still contains %NAME% after the caller's own single
-rem     expansion is passed to the builder LITERALLY - this helper adds no
-rem     second expansion layer (no CALL, no child cmd on the builder
-rem     path). Every value sits inside template double quotes, so cmd
-rem     metacharacters in the value are inert. The builder line is the
-rem     last command of this helper (the next statement is `exit /b`).
-rem     A real python.exe / py.exe host returns its exit code through
-rem     %ERRORLEVEL%; a batch host reached through the AUTOMATIC
-rem     candidates runs in-process on the builder line and must end the
-rem     process with `exit <code>` (process-level exit) for its code to
-rem     become the launcher's exit code.
-rem
-rem Usage:
-rem   launchers\dfl-setup-runtime.bat ^<variant^> [builder options]
-rem ^<variant^> is exactly one of: cuda-gui  cuda-nogui  cpu-gui  cpu-nogui
-rem (explicit selection; no GPU-based auto-detection).
-rem [builder options] - an explicitly parsed, validated token set (NO
-rem free-form argument-string accumulation; unknown options are rejected):
-rem   --activate                 activate the verified runtime afterwards via
-rem                               the Commit-2 activation primitive (selector
-rem                               swap under the setup/activation lock)
-rem   --offline                  zero-network build
-rem   --offline-inputs ^<value^>   offline inputs for --offline (quote values
-rem                               containing spaces; value required)
-rem   --artifact-cache ^<value^>   developer artifact cache location
-rem                               (value required)
-rem   --lock-timeout ^<value^>     setup/activation lock wait timeout
-rem                               (value required)
-rem Option grammar (strict): a valued option's value must be present and
-rem must NOT begin with "--": a recognized option token (or any
-rem option-looking token) used where a value is required is rejected with
-rem exit 2, and no escape syntax for values beginning with "--" is
-rem provided. Option names are matched case-insensitively and forwarded in
-rem canonical spelling. Each value is stored raw in its own variable and
-rem forwarded on one of eight literal builder-invocation lines (selected
-rem by which valued options were given) in which the value sits inside
-rem template double quotes: cmd metacharacters in the value (spaces & ; ( )
-rem and Unicode) stay literal in the builder invocation and argv. A value
-rem containing a double quote cannot be represented on a Windows command
-rem line and is structurally un-forwardable; a value containing % is
-rem subject to the cmd layer's own variable expansion (a limitation of
-rem every .bat CLI).
-rem
-rem Online mode may download the locked artifacts; offline mode never
-rem touches the network. Setup may build, verify, and (with --activate)
-rem activate a verified runtime; it never deletes, retires, or
-rem garbage-collects any verified runtime version.
-rem
-rem Exit codes: 0 = builder exit code propagated; 2 = usage/variant/option
-rem error; 3 = no usable host CPython found (or explicit override unusable);
-rem 4 = host CPython below the 3.11 floor.
-rem ============================================================================
-setlocal
+rem Build a project-local runtime. Prefer a usable CPython 3.11+ and
+rem bootstrap the pinned interpreter when automatic discovery fails.
+rem An explicit DFL_SETUP_PYTHON override must validate or setup stops.
+rem Offline mode uses only the supplied inputs. See README.md for examples.
+setlocal EnableExtensions DisableDelayedExpansion
 
 set "ROOT=%~dp0.."
 
@@ -141,7 +21,7 @@ rem ---- builder options: explicit parse, one validated token per option.
 rem Each VALUE is stored RAW in its own variable (a quoted set, so cmd
 rem metacharacters in the value are inert and the value is never evaluated
 rem as command text). No option text is accumulated into a single command
-rem string; see the Usage section above for the forwarding design.
+rem string. Each setup path passes these values as separate arguments.
 :dfls-options
 set "DFLS_ACT="
 set "DFLS_OFF="
@@ -251,12 +131,12 @@ for /f "delims=" %%V in ('cmd /c py -3 -I -B -c "import sys; print(sys.version.s
 goto :dfls-try-python
 
 :dfls-try-python
-rem -- automatic candidate 2: `python` on PATH
+rem Do not start the Microsoft Store alias on a fresh Windows installation.
+for %%I in (python.exe) do if /I "%%~$PATH:I"=="%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe" goto :dfls-auto-exhausted
 cmd /c python -I -B -c "import sys" >nul 2>nul
 set /a DFLS_RC=%ERRORLEVEL%
 if %DFLS_RC%==0 goto :dfls-pyth-floor
-if %DFLS_BELOW%==1 goto :dfls-old-host
-goto :dfls-no-host
+goto :dfls-auto-exhausted
 
 :dfls-pyth-floor
 cmd /c python -I -B -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 3)" >nul 2>nul
@@ -270,8 +150,59 @@ if %DFLS_RC%==3 (
   set "DFLS_HOSTVER="
   for /f "delims=" %%V in ('cmd /c python -I -B -c "import sys; print(sys.version.split()[0])" 2^>nul') do set "DFLS_HOSTVER=%%V"
 )
+
+:dfls-auto-exhausted
+if exist "%ROOT%\runtime-python.json" goto :dfls-portable
 if %DFLS_BELOW%==1 goto :dfls-old-host
 goto :dfls-no-host
+
+:dfls-portable
+rem Use the same verified archive as the builder. Keep option values in the
+rem environment until PowerShell passes them as separate native arguments.
+cd /d "%ROOT%" || exit /b 1
+if defined DFLS_OFF if not defined DFLS_OFFIN (
+  echo dfl-setup-runtime: --offline requires --offline-inputs DIR. >&2
+  exit /b 2
+)
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command ^
+  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';" ^
+  "$pin=(Get-Content -LiteralPath 'runtime-python.json' -Raw | ConvertFrom-Json).archive;" ^
+  "function Test-PythonArchive($path) {" ^
+  "  if (!(Test-Path -LiteralPath $path -PathType Leaf)) {return $false};" ^
+  "  $hash=[Security.Cryptography.SHA256]::Create(); $file=[IO.File]::OpenRead($path);" ^
+  "  try {[BitConverter]::ToString($hash.ComputeHash($file)).Replace('-','') -eq $pin.sha256}" ^
+  "  finally {$file.Dispose(); $hash.Dispose()}" ^
+  "};" ^
+  "$cache=if ($env:DFLS_OFF) {$env:DFLS_OFFIN_VAL} elseif ($env:DFLS_ARTC) {$env:DFLS_ARTC_VAL} else {'.cache\portable-runtime'};" ^
+  "$folder=Join-Path $cache 'python'; $archive=Join-Path $folder $pin.filename;" ^
+  "$temp=Join-Path ([IO.Path]::GetTempPath()) ('dfl-setup-'+[guid]::NewGuid().ToString('N'));" ^
+  "$work=New-Item -ItemType Directory -Path $temp;" ^
+  "try {" ^
+  "  $download=Join-Path $temp 'python.tar.gz';" ^
+  "  if (!(Test-PythonArchive $archive)) {" ^
+  "    if ($env:DFLS_OFF) {throw 'Offline Python archive missing or invalid.'};" ^
+  "    Write-Host 'Downloading the pinned Python runtime...';" ^
+  "    Invoke-WebRequest -UseBasicParsing -Uri $pin.source_url -OutFile $download;" ^
+  "    if (!(Test-PythonArchive $download)) {throw 'Python download failed SHA-256 verification.'};" ^
+  "    [void][IO.Directory]::CreateDirectory($folder);" ^
+  "    Copy-Item -LiteralPath $download -Destination $archive -Force;" ^
+  "  } else {Copy-Item -LiteralPath $archive -Destination $download};" ^
+  "  Write-Host 'Preparing temporary setup Python...';" ^
+  "  Push-Location -LiteralPath $temp;" ^
+  "  try {& ($env:SystemRoot+'\System32\tar.exe') -xzf python.tar.gz} finally {Pop-Location};" ^
+  "  if ($LASTEXITCODE) {throw 'Could not extract the Python archive.'};" ^
+  "  $options=@('build','--variant',$env:VARIANT);" ^
+  "  if ($env:DFLS_ACT) {$options+='--activate'};" ^
+  "  if ($env:DFLS_OFF) {$options+='--offline'};" ^
+  "  if ($env:DFLS_OFFIN) {$options+=@('--offline-inputs',$env:DFLS_OFFIN_VAL)};" ^
+  "  if ($env:DFLS_ARTC) {$options+=@('--artifact-cache',$env:DFLS_ARTC_VAL)};" ^
+  "  if ($env:DFLS_LOCKT) {$options+=@('--lock-timeout',$env:DFLS_LOCKT_VAL)};" ^
+  "  & (Join-Path $temp 'python\python.exe') -I -B scripts\build_runtime.py @options;" ^
+  "  $rc=$LASTEXITCODE;" ^
+  "} finally {" ^
+  "  if ($work.FullName -eq $temp) {Remove-Item -LiteralPath $work.FullName -Recurse -Force}" ^
+  "}; exit $rc"
+exit /b %ERRORLEVEL%
 
 rem == explicit override: PATH DATA, validated before any use ==========
 :dfls-override

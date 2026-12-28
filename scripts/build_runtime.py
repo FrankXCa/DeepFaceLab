@@ -216,13 +216,16 @@ import os
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -935,7 +938,7 @@ def scan_privacy(text: str, where: str) -> None:
 
 @dataclass(frozen=True)
 class ArtifactSpec:
-    kind: str  # "python" | "wheel"
+    kind: str  # "python" | "wheel" | "ffmpeg"
     filename: str
     url: str
     sha256: str
@@ -955,6 +958,66 @@ def wheel_specs(lock: Lock) -> list[ArtifactSpec]:
 def _default_opener(url: str):
     request = urllib.request.Request(url, headers={"User-Agent": "DeepFaceLab-runtime-builder/1"})
     return urllib.request.urlopen(request, timeout=300)
+
+
+def _download_verified(spec: ArtifactSpec, target: Path, opener=_default_opener) -> None:
+    """Keep partial downloads out of the cache and check the pinned bytes."""
+    part = target.with_name(target.name + ".part")
+    try:
+        try:
+            with opener(spec.url) as stream, part.open("wb") as out:
+                shutil.copyfileobj(stream, out, 1024 * 1024)
+        except urllib.error.URLError as exc:
+            # A fresh Windows trust store may need native certificate-chain
+            # discovery. Windows curl uses Schannel with TLS verification on.
+            if os.name != "nt" or not isinstance(exc.reason, ssl.SSLCertVerificationError):
+                raise
+            curl = Path(os.environ["SystemRoot"]) / "System32" / "curl.exe"
+            subprocess.run(
+                [str(curl), "-q", "--fail", "--location", "--silent", "--show-error",
+                 "--proto", "=https", "--proto-redir", "=https", "--output", str(part), spec.url],
+                check=True, timeout=1800,
+            )
+        if locklib.sha256_file_raw(part) != spec.sha256:
+            raise BuilderError("artifact-hash", f"downloaded artifact failed SHA-256 verification: {spec.filename}")
+        os.replace(part, target)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BuilderError("artifact-fetch", f"could not fetch {spec.filename}: {type(exc).__name__}") from exc
+    finally:
+        part.unlink(missing_ok=True)
+
+
+# Gyan's versioned Windows Essentials release. The archive is temporary.
+FFMPEG = ArtifactSpec(
+    "ffmpeg", "ffmpeg-9.1-essentials_build.zip",
+    "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+    "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+)
+
+
+def ensure_media_tools(repo_root: Path) -> None:
+    """Install missing Windows video tools locally, preserving existing files."""
+    folder = repo_root / "tools" / "ffmpeg"
+    names = ("ffmpeg.exe", "ffprobe.exe")
+    if all((folder / name).is_file() for name in names) or all(shutil.which(name) for name in names):
+        return
+    print("Downloading FFmpeg and FFprobe for this project...", flush=True)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            archive = Path(tmp) / FFMPEG.filename
+            _download_verified(FFMPEG, archive)
+            members = {name: f"bin/{name}" for name in names}
+            members["LICENSE-ffmpeg.txt"] = "LICENSE"
+            with zipfile.ZipFile(archive) as bundle:
+                for name, member in members.items():
+                    with bundle.open(f"{archive.stem}/{member}") as src, (Path(tmp) / name).open("wb") as dst:
+                        shutil.copyfileobj(src, dst, 1024 * 1024)
+            for name in members:
+                if not (folder / name).exists():
+                    (Path(tmp) / name).rename(folder / name)
+    except (OSError, KeyError, zipfile.BadZipFile) as exc:
+        raise BuilderError("ffmpeg", f"could not install video tools: {type(exc).__name__}") from exc
 
 
 class OnlineFetcher:
@@ -978,23 +1041,7 @@ class OnlineFetcher:
             if locklib.sha256_file_raw(target) == spec.sha256:
                 return target
             target.unlink()  # corrupt cache entry: never trusted, re-fetched
-        part = target.with_name(target.name + ".part")
-        try:
-            stream = self.opener(spec.url)
-        except Exception as exc:  # noqa: BLE001 - network failure boundary
-            part.unlink(missing_ok=True)
-            raise BuilderError(
-                "artifact-fetch", f"could not fetch {spec.filename}: {type(exc).__name__}"
-            ) from exc
-        with stream, part.open("wb") as out:
-            shutil.copyfileobj(stream, out, 1024 * 1024)
-        if locklib.sha256_file_raw(part) != spec.sha256:
-            part.unlink(missing_ok=True)
-            raise BuilderError(
-                "artifact-hash",
-                f"downloaded artifact failed SHA-256 verification: {spec.filename}",
-            )
-        os.replace(part, target)
+        _download_verified(spec, target, self.opener)
         return target
 
 
@@ -4055,6 +4102,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         print("build: --offline requires --offline-inputs DIR", file=sys.stderr)
         return 2
     ctx = _prepare_build_context(args, args.variant)
+    if os.name == "nt" and ctx.activate and not args.offline:
+        ensure_media_tools(ctx.repo_root)
     result = run_build(ctx)
     print(f"build: {result.state} runtime {result.runtime_id} (variant {ctx.lock.variant})")
     if result.activated:

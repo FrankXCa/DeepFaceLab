@@ -1,8 +1,8 @@
 # DeepFaceLab for Windows
 
-**Double-click [DeepFaceLab.bat](DeepFaceLab.bat) in the project folder.** The menu shows the active runtime. Enter a number or letter and press Enter. Use `0` to go back or quit.
+**Double-click [DeepFaceLab.bat](DeepFaceLab.bat) in the project folder.** On first launch, press `1` for NVIDIA CUDA, `2` for CPU, or `0` to exit without downloading anything. [First setup](#first-setup) downloads the required files and opens the workflow menu.
 
-If the menu reports a missing runtime, follow [First setup](#first-setup). An existing installation can go straight to the menu.
+Later launches go directly to the menu. Enter a number or letter and press Enter. Use `0` to go back or quit.
 
 ## From video to result
 
@@ -40,7 +40,11 @@ Click the **Training preview** window to give it keyboard focus. **Space** cycle
 
 ## First setup
 
-Use 64-bit Windows with the Microsoft Visual C++ 2015–2022 x64 runtime. Video workflows use `ffmpeg.exe` and `ffprobe.exe`. Put both in `tools\ffmpeg\` under the project or make them available on `PATH`. A complete project-local pair takes priority for this process.
+Use 64-bit Windows with the Microsoft Visual C++ 2015–2022 x64 runtime. Choose a writable project folder and connect to the internet for the first installation. Keep the window open until the menu appears. Verifying the installed files can take several minutes.
+
+You can start without Python, FFmpeg or FFprobe installed. Setup uses a suitable Python 3.11+ if available. Otherwise it uses Windows PowerShell and the built-in `tar.exe` to prepare a temporary copy of the project's pinned Python. The application always runs with its own interpreter.
+
+Online setup with `--activate` checks for FFmpeg and FFprobe in `tools\ffmpeg\` and on `PATH`. If neither location provides both tools, it downloads [Gyan's Windows Essentials build](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) using a pinned [SHA-256](https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip.sha256) and fills in missing tools under `tools\ffmpeg\`. Existing files are kept. A complete local pair takes priority. Setup leaves the system `PATH` unchanged.
 
 Choose one runtime. The CUDA variants also require an NVIDIA GPU and compatible driver.
 
@@ -51,7 +55,7 @@ Choose one runtime. The CUDA variants also require an NVIDIA GPU and compatible 
 | `cpu-gui` | CPU | Yes |
 | `cpu-nogui` | CPU | No |
 
-For a fresh checkout, use CPython 3.11 or newer to run the setup helper from a Windows command prompt. Substitute the variant you want.
+For command-line setup or to switch variants, open a Windows command prompt in the project folder. Substitute the variant you want.
 
 ```bat
 launchers\dfl-setup-runtime.bat cuda-gui --activate
@@ -59,7 +63,13 @@ DeepFaceLab.bat --self-test
 DeepFaceLab.bat envreport --verify
 ```
 
-Setup uses pinned dependencies. For offline setup with prepared inputs, pass `--offline --offline-inputs "<input-directory>"`. Setup also accepts `--artifact-cache "<cache-directory>"`. To select the setup interpreter, set `DFL_SETUP_PYTHON` to a Python executable. The helper still needs `py -3` or `python` on `PATH` to validate that setting.
+Offline setup uses the pinned Python archive from the prepared inputs when needed. It makes no downloads. To process videos offline, provide both executables in `tools\ffmpeg\` or on `PATH` before using video commands.
+
+```bat
+launchers\dfl-setup-runtime.bat cpu-gui --activate --offline --offline-inputs "<input-directory>"
+```
+
+Setup also accepts `--artifact-cache "<cache-directory>"`. To override the setup interpreter, set `DFL_SETUP_PYTHON` to a Python executable. The helper needs `py -3` or `python` on `PATH` to validate an explicit override. Leave it unset for automatic setup.
 
 The selected interpreter lives in `runtime\versions`. Activation verifies the runtime and sets `runtime\active-runtime.txt`. Use the setup helper to switch variants. Keep these generated files separate from your data and avoid installing extra packages into a runtime. Normal application commands use only the selected interpreter. ONNX Runtime currently runs inference on the CPU in all four variants.
 
