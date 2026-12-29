@@ -1034,6 +1034,26 @@ def _verify_saved_output_pair(
     return True, None
 
 
+def _same_frame_inputs(current, saved):
+    # An alignment edit can change both the landmarks and the motion vectors
+    # of neighbouring frames without changing any filenames.
+    def same_info(left, right):
+        return (left.filepath == right.filepath
+                and left.motion_deg == right.motion_deg
+                and left.motion_power == right.motion_power
+                and len(left.landmarks_list) == len(right.landmarks_list)
+                and all(np.array_equal(x, y)
+                        for x, y in zip(left.landmarks_list, right.landmarks_list)))
+
+    def same_neighbors(left, right):
+        left, right = left or (), right or ()
+        return len(left) == len(right) and all(same_info(x, y) for x, y in zip(left, right))
+
+    return (same_info(current.frame_info, saved.frame_info)
+            and same_neighbors(current.prev_temporal_frame_infos, saved.prev_temporal_frame_infos)
+            and same_neighbors(current.next_temporal_frame_infos, saved.next_temporal_frame_infos))
+
+
 def _saved_session_indexes_are_consistent(frames, pending, completed):
     if type(pending) is not list or type(completed) is not list:
         return False
@@ -2046,71 +2066,36 @@ class InteractiveMergerSubprocessor(Subprocessor):
                 except Exception as e:
                     pass
 
-        rewind_to_frame_idx = None
         self.frames = frames
-        self.frames_idxs = [ *range(len(self.frames)) ]
+        self.frames_idxs = list(range(len(frames)))
         self.frames_done_idxs = []
-        saved_session_indexes_consistent = False
+        preferred_current_idx = 0
+        saved = session_data.get('frames') if isinstance(session_data, dict) else None
+        resume = (isinstance(saved, (list, tuple)) and len(saved) == len(frames)
+                  and all(frame.frame_info.filepath == old.frame_info.filepath
+                          for frame, old in zip(frames, saved)))
+        if resume:
+            pending = session_data.get('frames_idxs')
+            consistent = _saved_session_indexes_are_consistent(
+                saved, pending, session_data.get('frames_done_idxs'))
+            if consistent:
+                preferred_current_idx = pending[0] if pending else len(frames) - 1
+            else:
+                io.log_info('Saved Merger completion indexes are inconsistent; '
+                            'completed frames will be requeued.')
 
-        if self.is_interactive and type(session_data) is dict:
-            # Loaded session data, check it
-            s_frames = session_data.get('frames', None)
-            s_frames_idxs = session_data.get('frames_idxs', None)
-            s_frames_done_idxs = session_data.get('frames_done_idxs', None)
-            s_model_iter = session_data.get('model_iter', None)
+            # Restore settings onto the current inputs, never the saved paths,
+            # landmarks, cached previews or worker state.
+            io.log_info('Using saved session from ' + '/'.join(self.merger_session_filepath.parts[-2:]))
+            reuse_outputs = consistent and self.model_iter == session_data.get('model_iter')
+            for frame, old in zip(frames, saved):
+                if old.cfg is not None:
+                    frame.cfg = old.cfg.__class__(**old.cfg.get_config())
+                if reuse_outputs and old.is_done and _same_frame_inputs(frame, old):
+                    frame.is_done = True
+                    frame.output_pair_identity = getattr(old, 'output_pair_identity', None)
 
-            frames_equal = (s_frames is not None) and \
-                           (s_frames_idxs is not None) and \
-                           (s_frames_done_idxs is not None) and \
-                           (s_model_iter is not None) and \
-                           (len(frames) == len(s_frames)) # frames count must match
-
-            if frames_equal:
-                for i in range(len(frames)):
-                    frame = frames[i]
-                    s_frame = s_frames[i]
-                    # frames filenames must match
-                    if frame.frame_info.filepath.name != s_frame.frame_info.filepath.name:
-                        frames_equal = False
-                    if not frames_equal:
-                        break
-
-            if frames_equal:
-                saved_session_indexes_consistent = (
-                    _saved_session_indexes_are_consistent(
-                        s_frames, s_frames_idxs, s_frames_done_idxs))
-                io.log_info ('Using saved session from ' + '/'.join (self.merger_session_filepath.parts[-2:]) )
-
-                for frame in s_frames:
-                    if frame.cfg is not None:
-                        # recreate MergerConfig class using constructor with get_config() as dict params
-                        # so if any new param will be added, old merger session will work properly
-                        frame.cfg = frame.cfg.__class__( **frame.cfg.get_config() )
-
-                self.frames = s_frames
-                self.frames_idxs = s_frames_idxs
-                self.frames_done_idxs = s_frames_done_idxs
-
-                if self.model_iter != s_model_iter:
-                    # model was more trained, recompute all frames
-                    rewind_to_frame_idx = -1
-                    for frame in self.frames:
-                        frame.is_done = False
-                        frame.output_pair_identity = None
-                elif len(self.frames_idxs) == 0:
-                    # all frames are done?
-                    rewind_to_frame_idx = -1
-
-                if len(self.frames_idxs) != 0:
-                    cur_frame = self.frames[self.frames_idxs[0]]
-                    cur_frame.is_shown = False
-
-            if not frames_equal:
-                session_data = None
-        elif session_data is not None:
-            session_data = None
-
-        if session_data is None:
+        if frames[0].cfg is None:
             frames[0].cfg = self.merger_config.copy()
 
         for i in range( len(self.frames) ):
@@ -2126,24 +2111,7 @@ class InteractiveMergerSubprocessor(Subprocessor):
                 frame.is_shown = False
                 frame.output_pair_identity = None
 
-                if rewind_to_frame_idx is None:
-                    rewind_to_frame_idx = i-1
-                else:
-                    rewind_to_frame_idx = min(rewind_to_frame_idx, i-1)
-
-        if session_data is not None:
-            preferred_current_idx = (
-                self.frames_idxs[0]
-                if saved_session_indexes_consistent and self.frames_idxs
-                else len(self.frames) - 1
-                if saved_session_indexes_consistent else 0)
-            if not saved_session_indexes_consistent:
-                io.log_info(
-                    'Saved Merger completion indexes are inconsistent; '
-                    'completed frames will be requeued.')
-                for frame in self.frames:
-                    frame.is_done = False
-                    frame.output_pair_identity = None
+        if resume:
             for frame in self.frames:
                 if frame.is_done:
                     identity = getattr(frame, 'output_pair_identity', None)
@@ -2159,15 +2127,7 @@ class InteractiveMergerSubprocessor(Subprocessor):
                         frame.is_shown = False
                         frame.output_pair_identity = None
             self._rebuild_completion_indexes(preferred_current_idx)
-            rewind_to_frame_idx = None
 
-        if rewind_to_frame_idx is not None:
-            while len(self.frames_done_idxs) > 0:
-                if self.frames_done_idxs[-1] > rewind_to_frame_idx:
-                    prev_frame = self.frames[self.frames_done_idxs.pop()]
-                    self.frames_idxs.insert(0, prev_frame.idx)
-                else:
-                    break
     #override
     def process_info_generator(self):
         r = [0] if MERGER_DEBUG else range(self.process_count)
