@@ -26,6 +26,7 @@ dist/
 htmlcov/
 
 # --- Local development and tests ---
+/.local/
 /.vscode/
 /CODEGUIDELINES
 /mainscripts/dev_misc.py
