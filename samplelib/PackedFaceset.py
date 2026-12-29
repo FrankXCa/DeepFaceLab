@@ -1,6 +1,6 @@
 import pickle
-import shutil
 import struct
+import tempfile
 from pathlib import Path
 
 import samplelib.SampleLoader
@@ -16,95 +16,74 @@ class PackedFaceset():
     @staticmethod
     def pack(samples_path):
         samples_dat_path = samples_path / packed_faceset_filename
+        if samples_dat_path.exists() and not io.input_bool(f"Replace {samples_dat_path}?", False):
+            return
 
-        if samples_dat_path.exists():
-            io.log_info(f"{samples_dat_path} : file already exists !")
-            io.input("Press enter to continue and overwrite.")
-
-        as_person_faceset = False
         dir_names = pathex.get_all_dir_names(samples_path)
-        if len(dir_names) != 0:
-            as_person_faceset = io.input_bool(f"{len(dir_names)} subdirectories found, process as person faceset?", True)
-
+        as_person_faceset = bool(dir_names) and io.input_bool(
+            f"{len(dir_names)} subdirectories found, process as person faceset?", True)
         if as_person_faceset:
-            image_paths = []
-
-            for dir_name in dir_names:
-                image_paths += pathex.get_image_paths(samples_path / dir_name)
+            image_paths = [p for name in dir_names for p in pathex.get_image_paths(samples_path / name)]
         else:
             image_paths = pathex.get_image_paths(samples_path)
 
         samples = samplelib.SampleLoader.load_face_samples(image_paths)
-        samples_len = len(samples)
+        if not samples:
+            io.log_err("No valid faces to pack.")
+            return 1
 
-        samples_configs = []
-        for sample in io.progress_bar_generator (samples, "Processing"):
-            sample_filepath = Path(sample.filename)
-            sample.filename = sample_filepath.name
-
+        # The loader skips images without face metadata. Only packed files may be removed.
+        sources = []
+        configs = []
+        for sample in io.progress_bar_generator(samples, "Processing"):
+            source = Path(sample.filename)
+            sources.append(source)
+            sample.filename = source.name
             if as_person_faceset:
-                sample.person_name = sample_filepath.parent.name
-            samples_configs.append ( sample.get_config() )
-        samples_bytes = pickle.dumps(samples_configs, 4)
+                sample.person_name = source.parent.name
+            configs.append(sample.get_config())
 
-        of = open(samples_dat_path, "wb")
-        of.write ( struct.pack ("Q", PackedFaceset.VERSION ) )
-        of.write ( struct.pack ("Q", len(samples_bytes) ) )
-        of.write ( samples_bytes )
+        with tempfile.TemporaryDirectory(dir=samples_path) as tmp:
+            staged = Path(tmp) / packed_faceset_filename
+            with staged.open("wb") as out:
+                metadata = pickle.dumps(configs, 4)
+                out.write(struct.pack("QQ", PackedFaceset.VERSION, len(metadata)))
+                out.write(metadata)
+                del metadata, configs
+                table = out.tell()
+                out.write(bytes(8 * (len(sources) + 1)))
+                start = out.tell()
+                offsets = [0]
+                for source in io.progress_bar_generator(sources, "Packing"):
+                    out.write(source.read_bytes())
+                    offsets.append(out.tell() - start)
+                out.seek(table)
+                for offset in offsets:
+                    out.write(struct.pack("Q", offset))
+            staged.replace(samples_dat_path)
 
-        del samples_bytes   #just free mem
-        del samples_configs
-
-        sample_data_table_offset = of.tell()
-        of.write ( bytes( 8*(samples_len+1) ) ) #sample data offset table
-
-        data_start_offset = of.tell()
-        offsets = []
-
-        for sample in io.progress_bar_generator(samples, "Packing"):
-            try:
-                if sample.person_name is not None:
-                    sample_path = samples_path / sample.person_name / sample.filename
-                else:
-                    sample_path = samples_path / sample.filename
-
-
-                with open(sample_path, "rb") as f:
-                   b = f.read()
-
-                offsets.append ( of.tell() - data_start_offset )
-                of.write(b)
-            except:
-                raise Exception(f"error while processing sample {sample_path}")
-
-        offsets.append ( of.tell() )
-
-        of.seek(sample_data_table_offset, 0)
-        for offset in offsets:
-            of.write ( struct.pack("Q", offset) )
-        of.seek(0,2)
-        of.close()
-        
-        if io.input_bool(f"Delete original files?", True):
-            for filename in io.progress_bar_generator(image_paths, "Deleting files"):
-                Path(filename).unlink()
-
+        if io.input_bool(f"Delete the {len(sources)} original files stored in faceset.pak?", False):
+            for source in io.progress_bar_generator(sources, "Deleting files"):
+                source.unlink()
             if as_person_faceset:
-                for dir_name in io.progress_bar_generator(dir_names, "Deleting dirs"):
-                    dir_path = samples_path / dir_name
-                    try:
-                        shutil.rmtree(dir_path)
-                    except:
-                        io.log_info (f"unable to remove: {dir_path} ")
+                for folder in {source.parent for source in sources}:
+                    if not any(folder.iterdir()):
+                        folder.rmdir()
 
     @staticmethod
     def unpack(samples_path):
         samples_dat_path = samples_path / packed_faceset_filename
         if not samples_dat_path.exists():
-            io.log_info(f"{samples_dat_path} : file not found.")
+            io.log_err(f"{samples_dat_path} : file not found.")
+            return 1
+
+        if not io.input_bool("Unpack faceset.pak, overwrite matching files and remove faceset.pak?", False):
             return
 
-        samples = PackedFaceset.load(samples_path)
+        samples = PackedFaceset.load(samples_path, verify_offsets=True)
+        if not samples:
+            io.log_err("No faces to unpack.")
+            return 1
 
         for sample in io.progress_bar_generator(samples, "Unpacking"):
             person_name = sample.person_name
@@ -116,8 +95,7 @@ class PackedFaceset():
             else:
                 target_filepath = samples_path / sample.filename
 
-            with open(target_filepath, "wb") as f:
-                f.write( sample.read_raw_file() )
+            target_filepath.write_bytes(sample.read_raw_file())
 
         samples_dat_path.unlink()
 
@@ -127,7 +105,7 @@ class PackedFaceset():
         return samples_dat_path.exists()
     
     @staticmethod
-    def load(samples_path):
+    def load(samples_path, *, verify_offsets=False):
         samples_dat_path = samples_path / packed_faceset_filename
         if not samples_dat_path.exists():
             return None
@@ -148,6 +126,21 @@ class PackedFaceset():
         offsets = [ struct.unpack("Q", f.read(8) )[0] for _ in range(len(samples)+1) ]
         data_start_offset = f.tell()
         f.close()
+
+        if verify_offsets:
+            # Legacy v1 writers used an absolute terminal offset.
+            size = samples_dat_path.stat().st_size
+            if offsets[-1] == size:
+                # A truncated relative-offset file can look like a legacy one.
+                if samples and Path(samples[-1].filename).suffix.lower() in (".jpg", ".jpeg"):
+                    with samples_dat_path.open("rb") as packed:
+                        packed.seek(-2, 2)
+                        if packed.read(2) != b"\xff\xd9":
+                            raise ValueError("Incomplete or invalid faceset.pak. No files were unpacked.")
+                offsets[-1] -= data_start_offset
+            if (offsets[0] != 0 or offsets[-1] != size - data_start_offset
+                    or any(end <= start for start, end in zip(offsets, offsets[1:]))):
+                raise ValueError("Incomplete or invalid faceset.pak. No files were unpacked.")
 
         for i, sample in enumerate(samples):
             start_offset, end_offset = offsets[i], offsets[i+1]

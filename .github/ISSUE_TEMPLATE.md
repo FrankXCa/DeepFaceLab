@@ -1,19 +1,21 @@
-THIS IS NOT TECH SUPPORT FOR NEWBIE FAKERS
-POST ONLY ISSUES RELATED TO BUGS OR CODE
+## What happened?
 
-## Expected behavior
-
-*Describe, in some detail, what you are trying to do and what the output is that you expect from the program.*
-
-## Actual behavior
-
-*Describe, in some detail, what the program does instead. Be sure to include any error message or screenshots.*
+Describe what you expected and what happened instead. Include the shortest
+error excerpt that shows the problem.
 
 ## Steps to reproduce
 
-*Describe, in some detail, the steps you tried that resulted in the behavior described above.*
+1. How did you start DeepFaceLab? Include the menu choices or command.
+2. Which operation or settings triggered the problem?
+3. Does it happen again with a short sample clip?
 
-## Other relevant information
-- **Command lined used (if not specified in steps to reproduce)**: main.py ...
-- **Operating system and version:** Windows, macOS, Linux 
-- **Python version:** 3.5, 3.6.4, ... (if you are not using prebuilt windows binary)
+## Environment
+
+- Windows version and architecture
+- Branch or revision, if known
+- Runtime shown at the top of the menu, or the first setup choice
+- Model type and device, if relevant
+- Failed checks from **R** in the workflow menu, if available
+
+Remove usernames, computer names, private paths and credentials before
+posting. Leave out personal media, model files and full diagnostic logs.

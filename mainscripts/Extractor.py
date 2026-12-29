@@ -90,7 +90,7 @@ class ExtractSubprocessor(Subprocessor):
                 image = cv2_imread( filepath )
                 if image is None:
                     self.log_err (f'Failed to open {filepath}, reason: cv2_imread() fail.')
-                    return data
+                    return None
                 image = imagelib.normalize_channels(image, 3)
                 image = imagelib.cut_odd_image(image)
                 self.cached_image = ( filepath, image )
@@ -271,7 +271,7 @@ class ExtractSubprocessor(Subprocessor):
             return data.filepath
 
     @staticmethod
-    def get_devices_for_config (type, device_config):
+    def get_devices_for_config (type, device_config, gpu_worker_count=1, final_worker_count=1):
         devices = device_config.devices
         cpu_only = len(devices) == 0
 
@@ -285,8 +285,14 @@ class ExtractSubprocessor(Subprocessor):
 
                 result = []
 
+                # USER_LEGACY worker-count semantics (Phase 9D restore): each
+                # selected GPU contributes worker_count workers, each staying
+                # attached to its original device_idx; zero/negative values
+                # clamp to 1 (0 NEVER means CPU — CPU-only is controlled only
+                # by the --cpu-only flag / empty device list).
+                worker_count = max(1, int(gpu_worker_count))
                 for device in devices:
-                    count = 1
+                    count = worker_count
 
                     if count == 1:
                         result += [ (device.index, 'GPU', device.name, device.total_mem_gb) ]
@@ -299,12 +305,19 @@ class ExtractSubprocessor(Subprocessor):
                 if type == 'landmarks-manual':
                     return [ (0, 'CPU', 'CPU', 0 ) ]
                 else:
-                    return [ (i, 'CPU', 'CPU%d' % (i), 0 ) for i in range( min(8, multiprocessing.cpu_count() // 2) ) ]
+                    count = min(8, max(1, multiprocessing.cpu_count() // 2))
+                    return [(i, 'CPU', f'CPU{i}', 0) for i in range(count)]
 
         elif type == 'final':
-            return [ (i, 'CPU', 'CPU%d' % (i), 0 ) for i in (range(min(8, multiprocessing.cpu_count())) if not DEBUG else [0]) ]
+            if DEBUG:
+                return [ (0, 'CPU', 'CPU0', 0) ]
+            # USER_LEGACY worker-count semantics (Phase 9D restore): the
+            # explicit count wins over the old hard-coded min(8, cpu_count);
+            # it is clamped to 1..cpu_count (count <= 0 clamps to 1).
+            count = max(1, min(final_worker_count, multiprocessing.cpu_count()))
+            return [ (i, 'CPU', f'CPU{i}', 0 ) for i in range(count) ]
 
-    def __init__(self, input_data, type, image_size=None, jpeg_quality=None, face_type=None, output_debug_path=None, manual_window_size=0, max_faces_from_image=0, final_output_path=None, device_config=None):
+    def __init__(self, input_data, type, image_size=None, jpeg_quality=None, face_type=None, output_debug_path=None, manual_window_size=0, max_faces_from_image=0, final_output_path=None, device_config=None, gpu_worker_count=1, final_worker_count=1):
         if type == 'landmarks-manual':
             for x in input_data:
                 x.manual = True
@@ -321,7 +334,7 @@ class ExtractSubprocessor(Subprocessor):
         self.max_faces_from_image = max_faces_from_image
         self.result = []
 
-        self.devices = ExtractSubprocessor.get_devices_for_config(self.type, device_config)
+        self.devices = ExtractSubprocessor.get_devices_for_config(self.type, device_config, gpu_worker_count, final_worker_count)
 
         super().__init__('Extractor', ExtractSubprocessor.Cli,
                              999999 if type == 'landmarks-manual' or DEBUG else 120)
@@ -390,10 +403,19 @@ class ExtractSubprocessor(Subprocessor):
 
                 if self.image_filepath != filepath:
                     self.image_filepath = filepath
+                    self.landmarks = None
+                    self.force_landmarks = False
+                    self.extract_needed = True
                     if self.cache_original_image[0] == filepath:
                         self.original_image = self.cache_original_image[1]
                     else:
-                        self.original_image = imagelib.normalize_channels( cv2_imread( filepath ), 3 )
+                        image = cv2_imread(filepath)
+                        if image is None:
+                            io.log_err(f"Cannot read {filepath}.")
+                            self.input_data.pop(0)
+                            io.progress_bar_inc(1)
+                            continue
+                        self.original_image = imagelib.normalize_channels(image, 3)
 
                         self.cache_original_image = (filepath, self.original_image )
 
@@ -478,6 +500,8 @@ class ExtractSubprocessor(Subprocessor):
 
                         if key == ord('\r') or key == ord('\n'):
                             #confirm frame
+                            if self.landmarks is None:
+                                continue
                             is_frame_done = True
                             data_rects.append (self.rect)
                             data_landmarks.append (self.landmarks)
@@ -489,7 +513,7 @@ class ExtractSubprocessor(Subprocessor):
                         elif key == ord(',')  and len(self.result) > 0:
                             #go prev frame
 
-                            if self.rect_locked:
+                            if self.rect_locked and self.landmarks is not None:
                                 self.rect_locked = False
                                 # Only save the face if the rect is still locked
                                 data_rects.append (self.rect)
@@ -504,7 +528,7 @@ class ExtractSubprocessor(Subprocessor):
                         elif key == ord('.'):
                             #go next frame
 
-                            if self.rect_locked:
+                            if self.rect_locked and self.landmarks is not None:
                                 self.rect_locked = False
                                 # Only save the face if the rect is still locked
                                 data_rects.append (self.rect)
@@ -516,7 +540,7 @@ class ExtractSubprocessor(Subprocessor):
                         elif key == ord('q'):
                             #skip remaining
 
-                            if self.rect_locked:
+                            if self.rect_locked and self.landmarks is not None:
                                 self.rect_locked = False
                                 data_rects.append (self.rect)
                                 data_landmarks.append (self.landmarks)
@@ -529,9 +553,14 @@ class ExtractSubprocessor(Subprocessor):
 
                         elif key == ord('h'):
                             self.hide_help = not self.hide_help
+                            if not self.extract_needed:
+                                self.redraw()
                             break
                         elif key == ord('a'):
                             self.landmarks_accurate = not self.landmarks_accurate
+                            if not self.force_landmarks:
+                                self.landmarks = None
+                                self.extract_needed = True
                             break
 
                         if self.force_landmarks:
@@ -542,8 +571,8 @@ class ExtractSubprocessor(Subprocessor):
                             pt_vec = pt2-pt1
                             if pt_vec_len != 0:
                                 pt_vec /= pt_vec_len
+                                self.rect_size = pt_vec_len
 
-                            self.rect_size = pt_vec_len
                             self.rect = ( int(self.x-self.rect_size),
                                           int(self.y-self.rect_size),
                                           int(self.x+self.rect_size),
@@ -555,6 +584,8 @@ class ExtractSubprocessor(Subprocessor):
                                 mat = cv2.getRotationMatrix2D( (0, 0), -np.arctan2( pt_vec[1], pt_vec[0] )*180/math.pi , pt_vec_len)
                                 mat[:, 2] += (self.x, self.y)
                                 self.landmarks = LandmarksProcessor.transform_points(lmrks, mat )
+                            else:
+                                self.landmarks = None
 
 
                             self.redraw()
@@ -601,8 +632,14 @@ class ExtractSubprocessor(Subprocessor):
         else:
             image = self.image.copy()
 
-        view_rect = (np.array(self.rect) * self.view_scale).astype(np.int).tolist()
-        view_landmarks  = (np.array(self.landmarks) * self.view_scale).astype(np.int).tolist()
+        view_rect = (np.array(self.rect) * self.view_scale).astype(int).tolist()
+        if self.landmarks is None:
+            self.rect_locked = False
+            self.extract_needed = False
+            imagelib.draw_rect(image, view_rect, (0, 0, 255), 2)
+            io.show_image(self.wnd_name, image)
+            return
+        view_landmarks = (np.array(self.landmarks) * self.view_scale).astype(int).tolist()
 
         if self.rect_size <= 40:
             scaled_rect_size = h // 3 if w > h else w // 3
@@ -630,11 +667,11 @@ class ExtractSubprocessor(Subprocessor):
     #override
     def on_result (self, host_dict, data, result):
         if self.type == 'landmarks-manual':
-            filepath, landmarks = result.filepath, result.landmarks
-
-            if len(landmarks) != 0 and landmarks[0] is not None:
-                self.landmarks = landmarks[0]
-
+            if result is None:
+                self.input_data.pop(0)
+                io.progress_bar_inc(1)
+                return
+            self.landmarks = result.landmarks[0] if result.landmarks else None
             self.redraw()
         else:
             self.result.append ( result )
@@ -646,63 +683,6 @@ class ExtractSubprocessor(Subprocessor):
     def get_result(self):
         return self.result
 
-
-class DeletedFilesSearcherSubprocessor(Subprocessor):
-    class Cli(Subprocessor.Cli):
-        #override
-        def on_initialize(self, client_dict):
-            self.debug_paths_stems = client_dict['debug_paths_stems']
-            return None
-
-        #override
-        def process_data(self, data):
-            input_path_stem = Path(data[0]).stem
-            return any ( [ input_path_stem == d_stem for d_stem in self.debug_paths_stems] )
-
-        #override
-        def get_data_name (self, data):
-            #return string identificator of your data
-            return data[0]
-
-    #override
-    def __init__(self, input_paths, debug_paths ):
-        self.input_paths = input_paths
-        self.debug_paths_stems = [ Path(d).stem for d in debug_paths]
-        self.result = []
-        super().__init__('DeletedFilesSearcherSubprocessor', DeletedFilesSearcherSubprocessor.Cli, 60)
-
-    #override
-    def process_info_generator(self):
-        for i in range(min(multiprocessing.cpu_count(), 8)):
-            yield 'CPU%d' % (i), {}, {'debug_paths_stems' : self.debug_paths_stems}
-
-    #override
-    def on_clients_initialized(self):
-        io.progress_bar ("Searching deleted files", len (self.input_paths))
-
-    #override
-    def on_clients_finalized(self):
-        io.progress_bar_close()
-
-    #override
-    def get_data(self, host_dict):
-        if len (self.input_paths) > 0:
-            return [self.input_paths.pop(0)]
-        return None
-
-    #override
-    def on_data_return (self, host_dict, data):
-        self.input_paths.insert(0, data[0])
-
-    #override
-    def on_result (self, host_dict, data, result):
-        if result == False:
-            self.result.append( data[0] )
-        io.progress_bar_inc(1)
-
-    #override
-    def get_result(self):
-        return self.result
 
 def main(detector=None,
          input_path=None,
@@ -717,11 +697,18 @@ def main(detector=None,
          jpeg_quality=None,
          cpu_only = False,
          force_gpu_idxs = None,
+         gpu_worker_count = None,
+         final_worker_count = None,
          ):
 
-    if not input_path.exists():
+    if not input_path.is_dir():
         io.log_err ('Input directory not found. Please ensure it exists.')
-        return
+        return 1
+
+    output_debug_path = output_path.parent / (output_path.name + '_debug')
+    if manual_output_debug_fix and not output_debug_path.is_dir():
+        io.log_err(f'{output_debug_path} not found. Re-extract faces with "Write debug images" enabled first.')
+        return 1
 
     if not output_path.exists():
         output_path.mkdir(parents=True, exist_ok=True)
@@ -738,27 +725,69 @@ def main(detector=None,
                      face_type = FaceType.fromString ( dflimg.get_face_type() )
 
     input_image_paths = pathex.get_image_unique_filestem_paths(input_path, verbose_print_func=io.log_info)
+    if not input_image_paths:
+        io.log_err('No input images found.')
+        return 1
     output_images_paths = pathex.get_image_paths(output_path)
-    output_debug_path = output_path.parent / (output_path.name + '_debug')
 
     continue_extraction = False
-    if not manual_output_debug_fix and len(output_images_paths) > 0:
-        if len(output_images_paths) > 128:
+    if not manual_output_debug_fix and output_images_paths:
+        # Only extracted faces have a trailing numeric face index. Landmark
+        # previews in the same folder must not shift the resume point.
+        resume_frames = []
+        for path in output_images_paths:
+            frame, separator, face_index = Path(path).stem.rpartition('_')
+            if separator and face_index.isdecimal():
+                resume_frames.append(frame)
+        if len(resume_frames) > 128:
             continue_extraction = io.input_bool ("Continue extraction?", True, help_message="Extraction can be continued, but you must specify the same options again.")
 
-        if len(output_images_paths) > 128 and continue_extraction:
+        if continue_extraction:
+            resume_stem = resume_frames[-128]
             try:
-                input_image_paths = input_image_paths[ [ Path(x).stem for x in input_image_paths ].index ( Path(output_images_paths[-128]).stem.split('_')[0] ) : ]
-            except:
+                start = [Path(x).stem for x in input_image_paths].index(resume_stem)
+            except ValueError:
                 io.log_err("Error in fetching the last index. Extraction cannot be continued.")
+                return 1
+            input_image_paths = input_image_paths[start:]
+
+    if not manual_output_debug_fix and not continue_extraction:
+        faces = output_images_paths if input_path != output_path else []
+        previews = pathex.get_image_paths(output_debug_path)
+        if faces or previews:
+            if not io.input_bool(
+                    f"Delete {len(faces)} existing faces in {output_path} and "
+                    f"{len(previews)} debug images in {output_debug_path} before extraction?", False):
                 return
-        elif input_path != output_path:
-                io.input(f"\n WARNING !!! \n {output_path} contains files! \n They will be deleted. \n Press enter to continue.\n")
-                for filename in output_images_paths:
-                    Path(filename).unlink()
+            for filename in faces + previews:
+                Path(filename).unlink()
 
     device_config = nn.DeviceConfig.GPUIndexes( force_gpu_idxs or nn.ask_choose_device_idxs(choose_only_one=detector=='manual', suggest_all_gpu=True) ) \
                     if not cpu_only else nn.DeviceConfig.CPU()
+
+    # USER_LEGACY worker-count semantics (Phase 9D restore): explicit CLI
+    # values are used as-is (zero/negative values are clamped later in
+    # get_devices_for_config); None prompts (GPU prompt suppressed on
+    # --cpu-only, where the count resolves silently to 1); the final
+    # default is min(8, max(1, cpu_count // 2)) clamped to 1..cpu_count.
+    if gpu_worker_count is None and not cpu_only:
+        gpu_worker_count = io.input_int(
+            "Parallel GPU workers per device",
+            1,
+            valid_range=[1, 32],
+            help_message="Increase only if VRAM allows. Each worker loads S3FD + FAN simultaneously."
+        )
+    elif gpu_worker_count is None:
+        gpu_worker_count = 1
+
+    if final_worker_count is None:
+        default_final = min(8, max(1, multiprocessing.cpu_count() // 2))
+        final_worker_count = io.input_int(
+            "Parallel CPU workers for final stage",
+            default_final,
+            valid_range=[1, max(1, multiprocessing.cpu_count())],
+            help_message="Controls how many final-stage (crop/JPEG) workers run in parallel."
+        )
 
     if face_type is None:
         face_type = io.input_str ("Face type", 'wf', ['f','wf','head'], help_message="Full face / whole face / head. 'Whole face' covers full area of face include forehead. 'head' covers full head, but requires XSeg for src and dst faceset.").lower()
@@ -789,30 +818,21 @@ def main(detector=None,
         output_debug_path.mkdir(parents=True, exist_ok=True)
 
     if manual_output_debug_fix:
-        if not output_debug_path.exists():
-            io.log_err(f'{output_debug_path} not found. Re-extract faces with "Write debug images" option.')
-            return
-        else:
-            detector = 'manual'
-            io.log_info('Performing re-extract frames which were deleted from _debug directory.')
-
-            input_image_paths = DeletedFilesSearcherSubprocessor (input_image_paths, pathex.get_image_paths(output_debug_path) ).run()
-            input_image_paths = sorted (input_image_paths)
-            io.log_info('Found %d images.' % (len(input_image_paths)))
-    else:
-        if not continue_extraction and output_debug_path.exists():
-            for filename in pathex.get_image_paths(output_debug_path):
-                Path(filename).unlink()
+        detector = 'manual'
+        io.log_info('Re-extracting frames whose debug images were deleted.')
+        debug_stems = {Path(path).stem for path in pathex.get_image_paths(output_debug_path)}
+        input_image_paths = sorted(path for path in input_image_paths if Path(path).stem not in debug_stems)
+        io.log_info('Found %d images.' % len(input_image_paths))
 
     images_found = len(input_image_paths)
     faces_detected = 0
     if images_found != 0:
         if detector == 'manual':
             io.log_info ('Performing manual extract...')
-            data = ExtractSubprocessor ([ ExtractSubprocessor.Data(Path(filename)) for filename in input_image_paths ], 'landmarks-manual', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, manual_window_size=manual_window_size, device_config=device_config).run()
+            data = ExtractSubprocessor ([ ExtractSubprocessor.Data(Path(filename)) for filename in input_image_paths ], 'landmarks-manual', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, manual_window_size=manual_window_size, device_config=device_config, gpu_worker_count=gpu_worker_count, final_worker_count=final_worker_count).run()
 
             io.log_info ('Performing 3rd pass...')
-            data = ExtractSubprocessor (data, 'final', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, final_output_path=output_path, device_config=device_config).run()
+            data = ExtractSubprocessor (data, 'final', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, final_output_path=output_path, device_config=device_config, gpu_worker_count=gpu_worker_count, final_worker_count=final_worker_count).run()
 
         else:
             io.log_info ('Extracting faces...')
@@ -824,19 +844,28 @@ def main(detector=None,
                                          output_debug_path if output_debug else None,
                                          max_faces_from_image=max_faces_from_image,
                                          final_output_path=output_path,
-                                         device_config=device_config).run()
+                                         device_config=device_config,
+                                         gpu_worker_count=gpu_worker_count,
+                                         final_worker_count=final_worker_count).run()
 
-        faces_detected += sum([d.faces_detected for d in data])
+        if len(data) != images_found or None in data:
+            io.log_err("Some images could not be processed. Check the extraction errors above.")
+            return 1
+        faces_detected += sum(d.faces_detected for d in data)
 
         if manual_fix:
             if all ( np.array ( [ d.faces_detected > 0 for d in data] ) == True ):
                 io.log_info ('All faces are detected, manual fix not needed.')
             else:
                 fix_data = [ ExtractSubprocessor.Data(d.filepath) for d in data if d.faces_detected == 0 ]
-                io.log_info ('Performing manual fix for %d images...' % (len(fix_data)) )
-                fix_data = ExtractSubprocessor (fix_data, 'landmarks-manual', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, manual_window_size=manual_window_size, device_config=device_config).run()
-                fix_data = ExtractSubprocessor (fix_data, 'final', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, final_output_path=output_path, device_config=device_config).run()
-                faces_detected += sum([d.faces_detected for d in fix_data])
+                fix_count = len(fix_data)
+                io.log_info ('Performing manual fix for %d images...' % fix_count)
+                fix_data = ExtractSubprocessor (fix_data, 'landmarks-manual', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, manual_window_size=manual_window_size, device_config=device_config, gpu_worker_count=gpu_worker_count, final_worker_count=final_worker_count).run()
+                fix_data = ExtractSubprocessor (fix_data, 'final', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, final_output_path=output_path, device_config=device_config, gpu_worker_count=gpu_worker_count, final_worker_count=final_worker_count).run()
+                if len(fix_data) != fix_count or None in fix_data:
+                    io.log_err("Some images could not be processed during manual correction.")
+                    return 1
+                faces_detected += sum(d.faces_detected for d in fix_data)
 
 
     io.log_info ('-------------------------')

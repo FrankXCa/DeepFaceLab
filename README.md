@@ -1,237 +1,183 @@
-﻿<table align="center" border="0">
+# DeepFaceLab (PyTorch fork)
 
-<tr><td colspan=2 align="center">
+[About](#about) · [Getting Started](#getting-started) · [Usage](#usage) · [Training Preview](#training-preview) · [Compatibility](#compatibility) · [FAQ](doc/FAQ.md) · [Repository Layout](#repository-layout) · [Support](#contact-and-support) · [License](#license)
 
-# DeepFaceLab  
+## About
 
-<a href="https://arxiv.org/abs/2005.05535">
+DeepFaceLab trains a face swap model from two sets of images. The **source**
+supplies the identity. The **destination** supplies the scene, motion and
+expressions. Merge the trained model into the destination frames to create
+a video, or export a supported model for use in DeepFaceLive.
 
-<img src="https://static.arxiv.org/static/browse/0.3.0/images/icons/favicon.ico" width=14></img>
-https://arxiv.org/abs/2005.05535</a>
+![DeepFaceLab examples showing mask editing, a training loss graph, face previews and a merged frame](doc/DFL_welcome.png)
 
-</td></tr>
-<tr><td colspan=2 align="center">
+*Mask editing, training and merging in the original DeepFaceLab project.*
 
-<p align="center">
+### Why this fork?
 
-![](doc/logo_tensorflow.png)
-![](doc/logo_cuda.png)
-![](doc/logo_directx.png)
+This fork of [iperov's DeepFaceLab](https://github.com/iperov/DeepFaceLab)
+uses PyTorch for training on Windows. One [batch file](DeepFaceLab.bat)
+installs a local CPU or NVIDIA CUDA runtime and opens the workflow menu.
+You can keep using the familiar `data_src`, `data_dst` and `model` folders.
 
-</p>
+## Getting Started
 
-DeepFaceLab is used by such popular youtube channels as
+### First setup
 
-|![](doc/tiktok_icon.png) [deeptomcruise](https://www.tiktok.com/@deeptomcruise)|![](doc/tiktok_icon.png) [1facerussia](https://www.tiktok.com/@1facerussia)|![](doc/tiktok_icon.png) [arnoldschwarzneggar](https://www.tiktok.com/@arnoldschwarzneggar)
-|---|---|---|
+1. Clone this branch or extract the full source tree to a writable folder on
+   **64-bit Windows**. Install the Microsoft Visual C++ 2015–2022 x64 runtime
+   if it is missing.
+2. Double-click **`DeepFaceLab.bat`**. Press **1** for an NVIDIA GPU with a
+   compatible CUDA driver, **2** for CPU only, or **0** to exit before downloading.
+3. Stay online while setup downloads Python, PyTorch and any missing video
+   tools. Leave the window open until the workflow menu appears.
+4. In the workflow menu, enter **R** to check the environment. Choose **1**
+   to create the workspace and **F** to open it in Explorer.
 
-|![](doc/tiktok_icon.png) [mariahcareyathome?](https://www.tiktok.com/@mariahcareyathome?)|![](doc/tiktok_icon.png) [diepnep](https://www.tiktok.com/@diepnep)|![](doc/tiktok_icon.png) [mr__heisenberg](https://www.tiktok.com/@mr__heisenberg)|![](doc/tiktok_icon.png) [deepcaprio](https://www.tiktok.com/@deepcaprio)
-|---|---|---|---|
+Subsequent launches open the workflow menu directly. In this menu, **1**
+always prepares the workspace and keeps existing files. See
+[Installation](doc/INSTALLATION.md) to switch runtimes or set up offline.
 
-|![](doc/youtube_icon.png) [VFXChris Ume](https://www.youtube.com/channel/UCGf4OlX_aTt8DlrgiH3jN3g/videos)|![](doc/youtube_icon.png) [Sham00k](https://www.youtube.com/channel/UCZXbWcv7fSZFTAZV4beckyw/videos)|
-|---|---|
+<p align="right"><a href="#deepfacelab-pytorch-fork">Back to top</a></p>
 
-|![](doc/youtube_icon.png) [Collider videos](https://www.youtube.com/watch?v=A91P2qtPT54&list=PLayt6616lBclvOprvrC8qKGCO-mAhPRux)|![](doc/youtube_icon.png) [iFake](https://www.youtube.com/channel/UCC0lK2Zo2BMXX-k1Ks0r7dg/videos)|![](doc/youtube_icon.png) [NextFace](https://www.youtube.com/channel/UCFh3gL0a8BS21g-DHvXZEeQ/videos)|
-|---|---|---|
+## Usage
 
-|![](doc/youtube_icon.png) [Futuring Machine](https://www.youtube.com/channel/UCC5BbFxqLQgfnWPhprmQLVg)|![](doc/youtube_icon.png) [RepresentUS](https://www.youtube.com/channel/UCRzgK52MmetD9aG8pDOID3g)|![](doc/youtube_icon.png) [Corridor Crew](https://www.youtube.com/c/corridorcrew/videos)|
-|---|---|---|
+### From video to result
 
-|![](doc/youtube_icon.png) [DeepFaker](https://www.youtube.com/channel/UCkHecfDTcSazNZSKPEhtPVQ)|![](doc/youtube_icon.png) [DeepFakes in movie](https://www.youtube.com/c/DeepFakesinmovie/videos)|
-|---|---|
+Try **Quick96** with two short clips you have permission to use. Put them
+directly in `workspace\` as `data_src.mp4` and `data_dst.mp4`. Keep one video
+per name, even if the extensions differ.
 
-|![](doc/youtube_icon.png) [DeepFakeCreator](https://www.youtube.com/channel/UCkNFhcYNLQ5hr6A6lZ56mKA)|![](doc/youtube_icon.png) [Jarkan](https://www.youtube.com/user/Jarkancio/videos)|
-|---|---|
+Enter each key and press **Enter**. An arrow means the next choice is in
+a submenu. Use **0** to go back or exit.
 
-</td></tr>
+| Step | Menu | What to do |
+| --- | --- | --- |
+| Extract frames | `2` then `3` | Choose the source frame rate. Extract all destination frames. |
+| Find faces | `4` → `1` then `5` → `1` | Run automatic face detection on each set of frames. |
+| Review faces | `4` → `4` and `5` → `4` | Check the aligned crops. Move wrong identities and bad detections out of each set. |
+| Train | `6` → `3` | Create a Quick96 model, choose a device and watch the iteration count in the console. Press **Enter** in the preview to save and stop. |
+| Merge | `7` → `3` | Select the same model and process the destination frames. |
+| Make videos | `8` → `1` | Open `workspace\result.mp4` and `workspace\result_mask.mp4`. |
 
-<tr><td colspan=2 align="center">
+For higher resolutions or DFM export, choose [SAEHD or AMP](doc/MODEL_COMPATIBILITY.md)
+before training. The [workflow guide](doc/guides/WORKFLOW.md) covers
+manual face correction, XSeg masks, resuming training and merge settings.
 
-# What can I do using DeepFaceLab?
+### Training preview
 
-</td></tr>
-<tr><td colspan=2 align="center">
+Click the **Training preview** window before pressing a key. The graph shows
+the iteration at the last preview refresh. The console shows live progress.
 
-## Replace the face
+In the regular Quick96 view, read each row from left to right. You will see
+the source, its reconstruction, the destination, its reconstruction and the
+swap. Press **Space** for the masked view.
 
-<img src="doc/replace_the_face.jpg" align="center">
+| Key | Action |
+| --- | --- |
+| **Space** | Cycle through available views, such as the regular and masked previews. |
+| **P** | Refresh the current view with the latest samples. |
+| **L** | Change the range of the loss graph. |
+| **S** | Save the model and continue training. |
+| **B** | Back up the last saved model. Press **S** first to include the latest changes. |
+| **Enter** | Save the model and exit training. |
 
-</td></tr>
+If the console says **Model already trained to target iteration**, see
+[how to continue training](doc/FAQ.md#why-is-the-iteration-count-stuck).
 
-<tr><td colspan=2 align="center">
+### Command line
 
-## De-age the face
+After first setup, open Command Prompt in the project folder. Arguments
+go directly to the [shared launcher](launchers/dfl.bat).
 
-</td></tr>
+```bat
+DeepFaceLab.bat --help
+DeepFaceLab.bat train --help
+DeepFaceLab.bat envreport --verify
+```
 
-<tr><td align="center" width="50%">
+See [command-line examples](doc/guides/WORKFLOW.md#command-line-examples)
+and the [individual batch files](launchers/).
 
-<img src="doc/deage_0_1.jpg" align="center">
+<p align="right"><a href="#deepfacelab-pytorch-fork">Back to top</a></p>
 
-</td>
-<td align="center" width="50%">
+## Compatibility
 
-<img src="doc/deage_0_2.jpg" align="center">
+| Model | Train or resume | Merge | Export DFM |
+| --- | --- | --- | --- |
+| SAEHD | `6` → `1` | `7` → `1` | `E` → `1` |
+| AMP | `6` → `2` | `7` → `2` | `E` → `2` |
+| Quick96 | `6` → `3` | `7` → `3` | Unavailable |
 
-</td></tr>
+**XSeg** trains and applies segmentation masks from the **X** menu.
+The label editor requires a GUI runtime. See [model compatibility](doc/MODEL_COMPATIBILITY.md)
+before reusing an older checkpoint, and [tested configurations](doc/VALIDATION.md)
+for the scope of CPU and CUDA verification.
 
-<tr><td colspan=2 align="center">
+### Optional model data
 
-![](doc/youtube_icon.png) https://www.youtube.com/watch?v=Ddx5B-84ebo
+You can start with your own clips. Generic XSeg weights, pretraining faces
+and Quick96 initial weights are optional. See
+[where to put optional files](doc/MODEL_COMPATIBILITY.md#optional-model-data).
 
-</td></tr>
+## Repository Layout
 
-<tr><td colspan=2 align="center">
+```text
+DeepFaceLab.bat    First setup, workflow menu and command line
+doc/               User guides and illustrations
+launchers/         Individual Windows batch files
+mainscripts/       Extraction, training, merging and video commands
+models/            Model implementations
+runtime/           Local Python runtimes created by setup
+tools/ffmpeg/      Local video tools, if downloaded
+workspace/         Your clips, faces, checkpoints and results
+```
 
-## Replace the head
+### Workspace
 
-</td></tr>
+| Path under `workspace\` | Contents |
+| --- | --- |
+| `data_src.mp4` and `data_dst.mp4` | Input videos |
+| `data_src\` and `data_dst\` | Extracted frames, with face crops in each `aligned\` subfolder |
+| `model\` | Saved models, training state and DFM exports |
+| `data_dst\merged\` and `data_dst\merged_mask\` | Merged frames and their masks |
+| `result.mp4` and `result_mask.mp4` | Final video and mask for the MP4 workflow |
 
-<tr><td align="center" width="50%">
+Back up the workspace before re-extracting frames or starting a different
+project. Keep media, models and local settings out of Git.
 
-<img src="doc/head_replace_1_1.jpg" align="center">
+## Acknowledgments
 
-</td>
-<td align="center" width="50%">
+Thanks to iperov and the contributors to
+[DeepFaceLab](https://github.com/iperov/DeepFaceLab) and
+[DeepFaceLive](https://github.com/iperov/DeepFaceLive).
 
-<img src="doc/head_replace_1_2.jpg" align="center">
-
-</td></tr>
-
-<tr><td colspan=2 align="center">
-
-![](doc/youtube_icon.png) https://www.youtube.com/watch?v=RTjgkhMugVw
-
-</td></tr>
-
-<tr><td colspan=2 align="center">
-
-# Native resolution progress
-
-</td></tr>
-<tr><td colspan=2 align="center">
-
-<img src="doc/deepfake_progress.png" align="center">
-
-</td></tr>
-<tr><td colspan=2 align="center">
-
-<img src="doc/make_everything_ok.png" align="center">
-
-Unfortunately, there is no "make everything ok" button in DeepFaceLab. You should spend time studying the workflow and growing your skills. A skill in programs such as *AfterEffects* or *Davinci Resolve* is also desirable.
-
-</td></tr>
-<tr><td colspan=2 align="center">
-
-## Mini tutorial
-
-<a href="https://www.youtube.com/watch?v=kOIMXt8KK8M">
-
-<img src="doc/mini_tutorial.jpg" align="center">
-
-</a>
-
-</td></tr>
-<tr><td colspan=2 align="center">
-
-## Releases
-
-</td></tr>
-
-<tr><td align="right">
-<a href="https://tinyurl.com/2p9cvt25">Windows (magnet link)</a>
-</td><td align="center">Last release. Use torrent client to download.</td></tr>
-
-<tr><td align="right">
-<a href="https://mega.nz/folder/Po0nGQrA#dbbttiNWojCt8jzD4xYaPw">Windows (Mega.nz)</a>
-</td><td align="center">Contains new and prev releases.</td></tr>
-
-<tr><td align="right">
-<a href="https://disk.yandex.ru/d/7i5XTKIKVg5UUg">Windows (yandex.ru)</a>
-</td><td align="center">Contains new and prev releases.</td></tr>
-
-<tr><td align="right">
-<a href="https://github.com/nagadit/DeepFaceLab_Linux">Linux (github)</a>
-</td><td align="center">by @nagadit</td></tr>
-
-<tr><td align="right">
-<a href="https://github.com/elemantalcode/dfl">CentOS Linux (github)</a>
-</td><td align="center">May be outdated. By @elemantalcode</td></tr>
-
-</table>
-
-<table align="center" border="0">
-
-<tr><td colspan=2 align="center">
+## Contact and Support
 
 ### Communication groups
 
-</td></tr>
+The [original DeepFaceLab project](https://github.com/iperov/DeepFaceLab#communication-groups)
+lists a [Discord server](https://discord.gg/rxa7h9M6rH) for English and Russian
+speakers. For discussions in Chinese, iperov also lists QQ group **124500433**
+on the [DeepFaceLive community page](https://github.com/iperov/DeepFaceLive#communication-groups).
 
-<tr><td align="right">
-<a href="https://discord.gg/rxa7h9M6rH">Discord</a>
-</td><td align="center">Official discord channel. English / Russian.</td></tr>
+### How can I help the project?
 
-<tr><td colspan=2 align="center">
+- **Help this fork** by checking the [FAQ](doc/FAQ.md) and reporting bugs
+  with the steps to reproduce them, your runtime variant and a short error
+  excerpt. Remove usernames, local paths and private media before posting.
+- **Support the original author** by starring [iperov's DeepFaceLab repository](https://github.com/iperov/DeepFaceLab).
+  For YooMoney and Bitcoin donation details, see
+  [iperov's donation section on DeepFaceLive](https://github.com/iperov/DeepFaceLive#how-can-i-help-the-project).
 
-## Related works
+## Disclaimer
 
-</td></tr>
+Use footage and likenesses with permission. Clearly disclose edited or
+synthetic content when sharing your work.
 
-<tr><td align="right">
-<a href="https://github.com/iperov/DeepFaceLive">DeepFaceLive</a>
-</td><td align="center">Real-time face swap for PC streaming or video calls</td></tr>
+## License
 
-</td></tr>
-</table>
+DeepFaceLab is distributed under the [GNU GPL v3](LICENSE). Separately
+obtained tools, models and datasets may have their own terms.
 
-<table align="center" border="0">
-
-<tr><td colspan=2 align="center">
-
-## How I can help the project?
-
-</td></tr>
-
-<tr><td colspan=2 align="center">
-
-### Star this repo
-
-</td></tr>
-
-<tr><td colspan=2 align="center">
-
-Register github account and push "Star" button.
-
-</td></tr>
-
-</table>
-
-<table align="center" border="0">
-<tr><td colspan=2 align="center">
-
-## Meme zone
-
-</td></tr>
-
-<tr><td align="center" width="50%">
-
-<img src="doc/meme1.jpg" align="center">
-
-</td>
-
-<td align="center" width="50%">
-
-<img src="doc/meme2.jpg" align="center">
-
-</td></tr>
-
-<tr><td colspan=2 align="center">
-
-<sub>#deepfacelab #faceswap #face-swap #deep-learning #deeplearning #deep-neural-networks #deepface #deep-face-swap #neural-networks #neural-nets #tensorflow #cuda #nvidia</sub>
-
-</td></tr>
-
-
-
-</table>
+<p align="right"><a href="#deepfacelab-pytorch-fork">Back to top</a></p>

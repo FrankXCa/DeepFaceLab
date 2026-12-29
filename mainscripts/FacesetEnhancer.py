@@ -1,11 +1,11 @@
 import multiprocessing
-import shutil
+import traceback
 
 from DFLIMG import *
 from core.interact import interact as io
 from core.joblib import Subprocessor
 from core.leras import nn
-from core import pathex
+from mainscripts.Util import process_faceset_folder
 from core.cv2ex import *
 
 
@@ -68,7 +68,8 @@ class FacesetEnhancerSubprocessor(Subprocessor):
         if not cpu_only:
             return [ (device.index, 'GPU', device.name, device.total_mem_gb) for device in devices ]
         else:
-            return [ (i, 'CPU', 'CPU%d' % (i), 0 ) for i in range( min(8, multiprocessing.cpu_count() // 2) ) ]
+            workers = max(1, min(8, multiprocessing.cpu_count() // 2))
+            return [(i, 'CPU', f'CPU{i}', 0) for i in range(workers)]
 
     class Cli(Subprocessor.Cli):
 
@@ -86,14 +87,16 @@ class FacesetEnhancerSubprocessor(Subprocessor):
                 device_config = nn.DeviceConfig.GPUIndexes ([device_idx])
                 device_vram = device_config.devices[0].total_mem_gb
 
-            nn.initialize (device_config)
-
             intro_str = 'Running on %s.' % (client_dict['device_name'])
 
             self.log_info (intro_str)
 
             from facelib import FaceEnhancer
-            self.fe = FaceEnhancer( place_model_on_cpu=(device_vram<=2 or cpu_only), run_on_cpu=cpu_only )
+            self.fe = FaceEnhancer(
+                place_model_on_cpu=(device_vram <= 2 or cpu_only),
+                run_on_cpu=cpu_only,
+                device_config=device_config,
+            )
 
         #override
         def process_data(self, filepath):
@@ -126,31 +129,5 @@ def process_folder ( dirpath, cpu_only=False, force_gpu_idxs=None ):
     device_config = nn.DeviceConfig.GPUIndexes( force_gpu_idxs or nn.ask_choose_device_idxs(suggest_all_gpu=True) ) \
                     if not cpu_only else nn.DeviceConfig.CPU()
 
-    output_dirpath = dirpath.parent / (dirpath.name + '_enhanced')
-    output_dirpath.mkdir (exist_ok=True, parents=True)
-
-    dirpath_parts = '/'.join( dirpath.parts[-2:])
-    output_dirpath_parts = '/'.join( output_dirpath.parts[-2:] )
-    io.log_info (f"Enhancing faceset in {dirpath_parts}")
-    io.log_info ( f"Processing to {output_dirpath_parts}")
-
-    output_images_paths = pathex.get_image_paths(output_dirpath)
-    if len(output_images_paths) > 0:
-        for filename in output_images_paths:
-            Path(filename).unlink()
-
-    image_paths = [Path(x) for x in pathex.get_image_paths( dirpath )]
-    result = FacesetEnhancerSubprocessor ( image_paths, output_dirpath, device_config=device_config).run()
-
-    is_merge = io.input_bool (f"\r\nMerge {output_dirpath_parts} to {dirpath_parts} ?", True)
-    if is_merge:
-        io.log_info (f"Copying processed files to {dirpath_parts}")
-
-        for (filepath, output_filepath) in result:
-            try:
-                shutil.copy (output_filepath, filepath)
-            except:
-                pass
-
-        io.log_info (f"Removing {output_dirpath_parts}")
-        shutil.rmtree(output_dirpath)
+    return process_faceset_folder(dirpath, "_enhanced", FacesetEnhancerSubprocessor,
+                                  device_config=device_config)

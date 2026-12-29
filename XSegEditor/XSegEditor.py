@@ -12,6 +12,14 @@ from types import SimpleNamespace as sn
 import cv2
 import numpy as np
 import numpy.linalg as npla
+# torch must be imported before any PyQt5 import (the loader child
+# processes re-import this module, so the order is decided here): on
+# Windows the PyQt5 wheel's find_qt() registers its Qt5\bin directory,
+# which carries a stale VC++ 2019 CRT, on the DLL search path; if that
+# happens before torch's native init, c10.dll's MSVCP140 dependency
+# binds the stale CRT copy and the child processes die with
+# WinError 1114 (covered by test_xseg_child_process_imports_torch_before_pyqt5)
+import torch
 from PyQt5.QtCore import *
 from PyQt5.QtGui import *
 from PyQt5.QtWidgets import *
@@ -512,7 +520,7 @@ class QCanvasOperator(QWidget):
         tl = QPoint_to_np(rect.topLeft())
         xy = self.img_to_cli_pt(tl)
         xy2 = self.img_to_cli_pt(tl + QSize_to_np(rect.size()) ) - xy
-        return QRect ( *xy.astype(np.int), *xy2.astype(np.int) )
+        return QRect ( *xy.astype(int), *xy2.astype(int) )
 
     # ====================================================================================
     # ====================================================================================
@@ -1004,7 +1012,7 @@ class QCanvasOperator(QWidget):
                         if (self.op_mode == OpMode.EDIT_PTS and \
                             self.pt_edit_mode == PTEditMode.ADD_DEL and \
                             self.mouse_op_poly_pt_id == pt_id):
-                            pt_remove_cli_pt = cli_pt
+                            pt_remove_cli_pt = q_cli_pt
 
                         if self.op_mode == OpMode.DRAW_PTS and \
                             len(op_poly.get_pts()) >= 3 and pt_id == 0 and self.mouse_op_poly_pt_id == pt_id:
@@ -1061,8 +1069,9 @@ class QCanvasOperator(QWidget):
                     qp.setPen(color_scheme.poly_outline_solid_pen)
                     qp.setBrush(QBrush())
 
-                    qp.drawLine( *(pt_remove_cli_pt + np.float32([-pt_rad_x2,-pt_rad_x2])), *(pt_remove_cli_pt + np.float32([pt_rad_x2,pt_rad_x2])) )
-                    qp.drawLine( *(pt_remove_cli_pt + np.float32([-pt_rad_x2,pt_rad_x2])), *(pt_remove_cli_pt + np.float32([pt_rad_x2,-pt_rad_x2])) )
+                    for dy in (-pt_rad_x2, pt_rad_x2):
+                        offset = QPoint(pt_rad_x2, dy)
+                        qp.drawLine(pt_remove_cli_pt - offset, pt_remove_cli_pt + offset)
 
         qp.end()
 
@@ -1214,6 +1223,8 @@ class MainWindow(QXMainWindow):
         self.process_next_image(first_initialization=True)
 
     def closeEvent(self, ev):
+        if self.canvas.op.is_initialized():
+            self.canvas_finalize(self.image_paths[0])
         self.cfg_dict['geometry'] = self.saveGeometry().data()
         self.cfg_path.write_bytes( pickle.dumps(self.cfg_dict) )
 
@@ -1339,20 +1350,35 @@ class MainWindow(QXMainWindow):
                 break
             if self.canvas_initialize(self.image_paths[0], only_has_polys):
                 break
+            step = 1
 
         self.update_cached_images()
         self.update_preview_bar()
         
     def trash_current_image(self):
-        self.process_next_image()
-        
-        img_path = self.image_paths_done.pop(-1)
-        img_path = Path(img_path)
-        self.trash_dirpath.mkdir(parents=True, exist_ok=True)
-        img_path.rename( self.trash_dirpath / img_path.name )
-        
-        self.update_cached_images()
-        self.update_preview_bar()
+        if not self.canvas.op.is_initialized():
+            return
+
+        img_path = self.image_paths[0]
+        self.canvas_finalize(img_path)
+        try:
+            self.trash_dirpath.mkdir(parents=True, exist_ok=True)
+            target = self.trash_dirpath / img_path.name
+            suffix = 1
+            while target.exists():
+                target = self.trash_dirpath / f"{img_path.stem}_{suffix}{img_path.suffix}"
+                suffix += 1
+            img_path.rename(target)
+        except OSError as error:
+            io.log_err(str(error))
+            self.canvas_initialize(img_path)
+            return
+
+        self.image_paths.pop(0)
+        self.cached_images.pop(img_path, None)
+        if self.image_paths_has_ie_polys.pop(img_path):
+            self.set_has_ie_polys_count(self.get_has_ie_polys_count() - 1)
+        self.process_next_image(first_initialization=True)
         
     def initialize_ui(self):
 

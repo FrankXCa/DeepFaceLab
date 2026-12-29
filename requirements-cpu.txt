@@ -1,0 +1,14 @@
+# DeepFaceLab modernization — CPU packaged-runtime input (Phase 13)
+#
+# Validates the CPU import/fallback path: a torch build without CUDA
+# libraries, so the baseline must import and run basic tensor work on
+# CPU alone. Packaged target: CPython 3.12.11, Windows x64 / AMD64.
+# This is a curated direct input, not an install lock.
+# The former generic requirements-lock.txt freeze snapshot is retired in favor
+# of the four explicit requirements-lock-<variant>.txt artifact locks.
+
+--extra-index-url https://download.pytorch.org/whl/cpu
+-r requirements-runtime-common.txt
+
+# --- required runtime (CPU variant) ---
+torch==2.14.0+cpu

@@ -1,12 +1,22 @@
-tqdm
-numpy==1.19.3
-numexpr
-h5py==2.10.0
-opencv-python==4.1.0.25
-ffmpeg-python==0.1.17
-scikit-image==0.14.2
-scipy==1.4.1
-colorama
-tensorflow-gpu==2.4.0
-pyqt5
-tf2onnx==1.9.3
+# DeepFaceLab modernization — CUDA packaged-runtime input (Phase 13)
+#
+# Windows 11. Packaged target: CPython 3.12.11, Windows x64 / AMD64.
+# Tested machine: NVIDIA GeForce RTX 4090, driver 591.86 (CUDA 13.1).
+#
+#   - RTX 4090 (Ada, sm_89):  TESTED in Phase 1
+#   - RTX 50 series (Blackwell, sm_120): TARGET — cu130 wheels are
+#     dependency-level compatible; no Blackwell hardware was tested.
+#
+# This is a curated direct input, not an install lock. Commit-1 artifact locks
+# select one exact Windows cp312 wheel for every direct and transitive package.
+# Development/test dependencies are deliberately separate.
+# The former generic requirements-lock.txt freeze snapshot is retired because it
+# mixed CUDA, CPU, runtime, and development state without artifact identities.
+
+--extra-index-url https://download.pytorch.org/whl/cu130
+-r requirements-runtime-common.txt
+
+# --- required runtime ---
+# torch is pinned to the Blackwell-capable cu130 build, fetched from the
+# PyTorch index above (the local version tag only exists on that index).
+torch==2.14.0+cu130
