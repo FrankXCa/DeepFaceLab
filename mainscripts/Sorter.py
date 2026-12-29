@@ -4,6 +4,7 @@ import operator
 import os
 import sys
 import tempfile
+import traceback
 from functools import cmp_to_key
 from pathlib import Path
 
@@ -19,6 +20,35 @@ from core.joblib import Subprocessor
 from core.leras import nn
 from DFLIMG import *
 from facelib import LandmarksProcessor
+from mainscripts.Util import rename_faces
+
+
+FATAL_SCORER_FAILURE = "FATAL_SCORER_FAILURE"
+
+
+class SharpnessScoringError(RuntimeError):
+    """A blur scorer failed; sorter output must remain untouched."""
+
+
+def _fatal_scorer_result(filepath, error):
+    return [
+        FATAL_SCORER_FAILURE,
+        str(filepath),
+        type(error).__name__,
+        str(error),
+        traceback.format_exc(),
+    ]
+
+
+def _raise_fatal_scorer_errors(errors):
+    details = []
+    for result in errors:
+        _, pathname, error_type, message, diagnostic = result
+        details.append(
+            f"{pathname}: {error_type}: {message}\n{diagnostic}".rstrip())
+    raise SharpnessScoringError(
+        "FATAL_SCORER_FAILURE: blur sharpness scoring failed:\n" +
+        "\n".join(details))
 
 
 class BlurEstimatorSubprocessor(Subprocessor):
@@ -35,17 +65,23 @@ class BlurEstimatorSubprocessor(Subprocessor):
                 self.log_err (f"{filepath.name} is not a dfl image file")
                 return [ str(filepath), 0 ]
             else:
-                image = cv2_imread( str(filepath) )
-                
-                face_mask = LandmarksProcessor.get_image_hull_mask (image.shape, dflimg.get_landmarks())
-                image = (image*face_mask).astype(np.uint8)
-                
-                
-                if self.estimate_motion_blur:
-                    value = cv2.Laplacian(image, cv2.CV_64F, ksize=11).var()    
-                else:
-                    value = estimate_sharpness(image)
-                
+                try:
+                    image = cv2_imread( str(filepath) )
+                    if image is None:
+                        raise ValueError(f"Unable to decode {filepath.name}")
+
+                    face_mask = LandmarksProcessor.get_image_hull_mask (
+                        image.shape, dflimg.get_landmarks())
+                    image = (image*face_mask).astype(np.uint8)
+
+                    if self.estimate_motion_blur:
+                        value = cv2.Laplacian(
+                            image, cv2.CV_64F, ksize=11).var()
+                    else:
+                        value = estimate_sharpness(image)
+                except Exception as error:
+                    return _fatal_scorer_result(filepath, error)
+
                 return [ str(filepath), value ]
 
 
@@ -60,6 +96,7 @@ class BlurEstimatorSubprocessor(Subprocessor):
         self.estimate_motion_blur = estimate_motion_blur
         self.img_list = []
         self.trash_img_list = []
+        self.fatal_errors = []
         super().__init__('BlurEstimator', BlurEstimatorSubprocessor.Cli, 60)
 
     #override
@@ -80,6 +117,8 @@ class BlurEstimatorSubprocessor(Subprocessor):
 
     #override
     def get_data(self, host_dict):
+        if self.fatal_errors:
+            return None
         if len (self.input_data) > 0:
             return self.input_data.pop(0)
 
@@ -91,7 +130,9 @@ class BlurEstimatorSubprocessor(Subprocessor):
 
     #override
     def on_result (self, host_dict, data, result):
-        if result[1] == 0:
+        if result[0] == FATAL_SCORER_FAILURE:
+            self.fatal_errors.append(result)
+        elif result[1] == 0:
             self.trash_img_list.append ( result )
         else:
             self.img_list.append ( result )
@@ -100,6 +141,8 @@ class BlurEstimatorSubprocessor(Subprocessor):
 
     #override
     def get_result(self):
+        if self.fatal_errors:
+            _raise_fatal_scorer_errors(self.fatal_errors)
         return self.img_list, self.trash_img_list
 
 
@@ -171,6 +214,11 @@ def sort_by_face_pitch(input_path):
 
     return img_list, trash_img_list
 
+def _source_rect_area(dflimg):
+    rect = np.asarray(dflimg.get_source_rect(), dtype=np.float32)
+    return mathlib.polygon_area(rect[[0, 2, 2, 0]], rect[[1, 1, 3, 3]])
+
+
 def sort_by_face_source_rect_size(input_path):
     io.log_info ("Sorting by face rect size...")
     img_list = []
@@ -185,10 +233,7 @@ def sort_by_face_source_rect_size(input_path):
             trash_img_list.append ( [str(filepath)] )
             continue
 
-        source_rect = dflimg.get_source_rect()
-        rect_area = mathlib.polygon_area(np.array(source_rect[[0,2,2,0]]).astype(np.float32), np.array(source_rect[[1,1,3,3]]).astype(np.float32))
-
-        img_list.append( [str(filepath), rect_area ] )
+        img_list.append([str(filepath), _source_rect_area(dflimg)])
 
     io.log_info ("Sorting...")
     img_list = sorted(img_list, key=operator.itemgetter(1), reverse=True)
@@ -429,22 +474,25 @@ def sort_by_origname(input_path):
 
 def sort_by_oneface_in_image(input_path):
     io.log_info ("Sort by one face in images...")
-    image_paths = pathex.get_image_paths(input_path)
-    a = np.array ([ ( int(x[0]), int(x[1]) ) \
-                      for x in [ Path(filepath).stem.split('_') for filepath in image_paths ] if len(x) == 2
-                  ])
-    if len(a) > 0:
-        idxs = np.ndarray.flatten ( np.argwhere ( a[:,1] != 0 ) )
-        idxs = np.unique ( a[idxs][:,0] )
-        idxs = np.ndarray.flatten ( np.argwhere ( np.array([ x[0] in idxs for x in a ]) == True ) )
-        if len(idxs) > 0:
-            io.log_info ("Found %d images." % (len(idxs)) )
-            img_list = [ (path,) for i,path in enumerate(image_paths) if i not in idxs ]
-            trash_img_list = [ (image_paths[x],) for x in idxs ]
-            return img_list, trash_img_list
+    frames = []
+    multiple = set()
+    for path in pathex.get_image_paths(input_path):
+        # Only the last suffix is the face index. Frame names can contain underscores.
+        frame, _, index = Path(path).stem.rpartition('_')
+        if not frame or not index.isdecimal():
+            frame = None
+        elif int(index) > 0:
+            multiple.add(frame)
+        frames.append((path, frame))
 
-    io.log_info ("Nothing found. Possible recover original filenames first.")
-    return [], []
+    if not multiple:
+        io.log_info ("Nothing found. Possible recover original filenames first.")
+        return [], []
+
+    keep = [(path,) for path, frame in frames if frame not in multiple]
+    trash = [(path,) for path, frame in frames if frame in multiple]
+    io.log_info("Found %d images." % len(trash))
+    return keep, trash
 
 class FinalLoaderSubprocessor(Subprocessor):
     class Cli(Subprocessor.Cli):
@@ -465,16 +513,28 @@ class FinalLoaderSubprocessor(Subprocessor):
 
                 bgr = cv2_imread(str(filepath))
                 if bgr is None:
-                    raise Exception ("Unable to load %s" % (filepath.name) )
+                    raise ValueError("Unable to decode %s" % filepath.name)
 
                 gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            except Exception as error:
+                if not self.faster:
+                    return _fatal_scorer_result(filepath, error)
+                self.log_err(error)
+                return [ 1, [str(filepath)] ]
+
+            try:
                 if self.faster:
-                    source_rect = dflimg.get_source_rect()
-                    sharpness = mathlib.polygon_area(np.array(source_rect[[0,2,2,0]]).astype(np.float32), np.array(source_rect[[1,1,3,3]]).astype(np.float32))
+                    sharpness = _source_rect_area(dflimg)
                 else:
                     face_mask = LandmarksProcessor.get_image_hull_mask (gray.shape, dflimg.get_landmarks())     
                     sharpness = estimate_sharpness( (gray[...,None]*face_mask).astype(np.uint8) )
+            except Exception as error:
+                if not self.faster:
+                    return _fatal_scorer_result(filepath, error)
+                self.log_err(error)
+                return [ 1, [str(filepath)] ]
 
+            try:
                 pitch, yaw, roll = LandmarksProcessor.estimate_pitch_yaw_roll ( dflimg.get_landmarks(), size=dflimg.get_shape()[1] )
 
                 hist = cv2.calcHist([gray], [0], None, [256], [0, 256])
@@ -496,6 +556,7 @@ class FinalLoaderSubprocessor(Subprocessor):
         self.faster = faster
         self.result = []
         self.result_trash = []
+        self.fatal_errors = []
 
         super().__init__('FinalLoader', FinalLoaderSubprocessor.Cli, 60)
 
@@ -517,6 +578,8 @@ class FinalLoaderSubprocessor(Subprocessor):
 
     #override
     def get_data(self, host_dict):
+        if self.fatal_errors:
+            return None
         if len (self.img_list) > 0:
             return [self.img_list.pop(0)]
 
@@ -528,7 +591,9 @@ class FinalLoaderSubprocessor(Subprocessor):
 
     #override
     def on_result (self, host_dict, data, result):
-        if result[0] == 0:
+        if result[0] == FATAL_SCORER_FAILURE:
+            self.fatal_errors.append(result)
+        elif result[0] == 0:
             self.result.append (result[1])
         else:
             self.result_trash.append (result[1])
@@ -536,6 +601,8 @@ class FinalLoaderSubprocessor(Subprocessor):
 
     #override
     def get_result(self):
+        if self.fatal_errors:
+            _raise_fatal_scorer_errors(self.fatal_errors)
         return self.result, self.result_trash
 
 class FinalHistDissimSubprocessor(Subprocessor):
@@ -615,16 +682,21 @@ def sort_best_faster(input_path):
 
 def sort_best(input_path, faster=False):
     target_count = io.input_int ("Target number of faces?", 2000)
+    if target_count < 1:
+        raise ValueError("Target number of faces must be positive.")
 
     io.log_info ("Performing sort by best faces.")
     if faster:
         io.log_info("Using faster algorithm. Faces will be sorted by source-rect-area instead of blur.")
 
-    img_list, trash_img_list = FinalLoaderSubprocessor( pathex.get_image_paths(input_path), faster ).run()
+    paths = pathex.get_image_paths(input_path)
+    input_count = len(paths)
+    img_list, trash_img_list = FinalLoaderSubprocessor(paths, faster).run()
     final_img_list = []
 
     grads = 128
-    imgs_per_grad = round (target_count / grads)
+    target_count = min(target_count, len(img_list))
+    imgs_per_grad = max(1, round(target_count / grads))
 
     #instead of math.pi / 2, using -1.2,+1.2 because actually maximum yaw for 2DFAN landmarks are -1.2+1.2
     grads_space = np.linspace (-1.2, 1.2,grads)
@@ -655,28 +727,38 @@ def sort_best(input_path, faster=False):
     imgs_per_grad += total_lack // grads
 
 
-    sharpned_imgs_per_grad = imgs_per_grad*10
     for g in io.progress_bar_generator ( range (grads), "Sort by blur"):
         img_list = yaws_sample_list[g]
-        if img_list is None:
-            continue
+        if img_list:
+            img_list.sort(key=operator.itemgetter(1), reverse=True)
 
-        img_list = sorted(img_list, key=operator.itemgetter(1), reverse=True)
 
-        if len(img_list) > sharpned_imgs_per_grad:
-            trash_img_list += img_list[sharpned_imgs_per_grad:]
-            img_list = img_list[0:sharpned_imgs_per_grad]
-
-        yaws_sample_list[g] = img_list
-
+    # Share the exact target across available yaw bins. For a partial round
+    # prefer the best remaining score instead of always starting at one edge.
+    quotas = [0] * grads
+    active = [g for g, group in enumerate(yaws_sample_list) if group]
+    remaining = target_count
+    while active and remaining:
+        if remaining < len(active):
+            active.sort(key=lambda g: yaws_sample_list[g][quotas[g]][1], reverse=True)
+        for g in active[:remaining]:
+            quotas[g] += 1
+            remaining -= 1
+        active = [g for g in active if quotas[g] < len(yaws_sample_list[g])]
 
     yaw_pitch_sample_list = [None]*grads
     pitch_grads = imgs_per_grad
+    # Keep the historical cap on expensive pairwise histogram comparisons.
+    score_limit = min(target_count, imgs_per_grad * 10)
 
     for g in io.progress_bar_generator ( range (grads), "Sort by pitch"):
         img_list = yaws_sample_list[g]
         if img_list is None:
             continue
+        if not quotas[g]:
+            trash_img_list.extend(img_list)
+            continue
+        img_list = img_list[:score_limit]
 
         pitch_sample_list = [None]*pitch_grads
 
@@ -706,7 +788,7 @@ def sort_best(input_path, faster=False):
         if pitch_sample_list is None:
             continue
 
-        n = imgs_per_grad
+        n = quotas[g]
 
         while n > 0:
             n_prev = n
@@ -729,6 +811,14 @@ def sort_best(input_path, faster=False):
                 continue
             trash_img_list += img_list
 
+        # A narrow range of poses may need more faces than the scoring cap.
+        # Fill that remainder in sharpness order rather than discarding it.
+        group = yaws_sample_list[g]
+        final_img_list.extend(group[score_limit:quotas[g]])
+        trash_img_list.extend(group[max(score_limit, quotas[g]):])
+
+    if len(final_img_list) != target_count or len(final_img_list) + len(trash_img_list) != input_count:
+        raise RuntimeError("Incomplete face ranking. No files were moved.")
     return final_img_list, trash_img_list
 
 """
@@ -775,125 +865,167 @@ def sort_by_vggface(input_path):
 def sort_by_absdiff(input_path):
     io.log_info ("Sorting by absolute difference...")
 
-    is_sim = io.input_bool ("Sort by similar?", True, help_message="Otherwise sort by dissimilar.")
-
-    from core.leras import nn
-
-    device_config = nn.DeviceConfig.ask_choose_device(choose_only_one=True)
-    nn.initialize( device_config=device_config, data_format="NHWC" )
-    tf = nn.tf
-
     image_paths = pathex.get_image_paths(input_path)
     image_paths_len = len(image_paths)
 
-    batch_size = 512
-    batch_size_remain = image_paths_len % batch_size
+    # Validate the complete input before creating temporary storage or allowing
+    # final_process() to rename anything.  The historical TensorFlow
+    # placeholders accepted arbitrary, but uniform, HWC shapes.
+    _validate_absdiff_images(image_paths)
 
-    i_t = tf.placeholder (tf.float32, (None,None,None,None) )
-    j_t = tf.placeholder (tf.float32, (None,None,None,None) )
+    if image_paths_len == 0:
+        return [], []
+    if image_paths_len == 1:
+        return [(image_paths[0],)], []
 
-    outputs_full = []
-    outputs_remain = []
+    is_sim = io.input_bool ("Sort by similar?", True, help_message="Otherwise sort by dissimilar.")
 
-    for i in range(batch_size):
-        diff_t = tf.reduce_sum( tf.abs(i_t-j_t[i]), axis=[1,2,3] )
-        outputs_full.append(diff_t)
-        if i < batch_size_remain:
-            outputs_remain.append(diff_t)
+    device_config = nn.DeviceConfig.ask_choose_device(choose_only_one=True)
+    from core.leras.device import get_torch_device
+    import torch
 
-    def func_bs_full(i,j):
-        return nn.tf_sess.run (outputs_full, feed_dict={i_t:i,j_t:j})
+    device = (torch.device("cpu") if len(device_config.devices) == 0
+              else get_torch_device(device_config.devices[0]))
+    sorted_ids = _sort_absdiff_image_paths(
+        image_paths, is_sim, device, torch=torch, block_size=512)
 
-    def func_bs_remain(i,j):
-        return nn.tf_sess.run (outputs_remain, feed_dict={i_t:i,j_t:j})
-
-    import h5py
-    db_file_path = Path(tempfile.gettempdir()) / 'sort_cache.hdf5'
-    db_file = h5py.File( str(db_file_path), "w")
-    db = db_file.create_dataset("results", (image_paths_len,image_paths_len), compression="gzip")
-
-    pg_len = image_paths_len // batch_size
-    if batch_size_remain != 0:
-        pg_len += 1
-
-    pg_len = int( (  pg_len*pg_len - pg_len ) / 2 + pg_len )
-
-    io.progress_bar ("Computing", pg_len)
-    j=0
-    while j < image_paths_len:
-        j_images = [ cv2_imread(x) for x in image_paths[j:j+batch_size] ]
-        j_images_len = len(j_images)
-
-        func = func_bs_remain if image_paths_len-j < batch_size else func_bs_full
-
-        i=0
-        while i < image_paths_len:
-            if i >= j:
-                i_images = [ cv2_imread(x) for x in image_paths[i:i+batch_size] ]
-                i_images_len = len(i_images)
-                result = func (i_images,j_images)
-                db[j:j+j_images_len,i:i+i_images_len] = np.array(result)
-                io.progress_bar_inc(1)
-
-            i += batch_size
-        db_file.flush()
-        j += batch_size
-
-    io.progress_bar_close()
-
-    next_id = 0
-    sorted = [next_id]
-    for i in io.progress_bar_generator ( range(image_paths_len-1), "Sorting" ):
-        id_ar = np.concatenate ( [ db[:next_id,next_id], db[next_id,next_id:] ] )
-        id_ar = np.argsort(id_ar)
-
-
-        next_id = np.setdiff1d(id_ar, sorted, True)[ 0 if is_sim else -1]
-        sorted += [next_id]
-    db_file.close()
-    db_file_path.unlink()
-
-    img_list = [ (image_paths[x],) for x in sorted]
+    img_list = [ (image_paths[x],) for x in sorted_ids]
     return img_list, []
 
+
+def _read_absdiff_image(image_path, expected_shape=None):
+    image = cv2_imread(image_path)
+    name = Path(image_path).name
+    if image is None:
+        raise ValueError(f"Unable to decode absdiff input image: {name}")
+    if image.ndim != 3:
+        raise ValueError(
+            f"absdiff input image must be HWC (rank 3): {name} has "
+            f"shape {image.shape}")
+    if expected_shape is not None and image.shape != expected_shape:
+        raise ValueError(
+            f"absdiff input images must have one common HWC shape: {name} "
+            f"has {image.shape}, expected {expected_shape}")
+    return np.ascontiguousarray(image)
+
+
+def _validate_absdiff_images(image_paths):
+    expected_shape = None
+    for image_path in image_paths:
+        image = _read_absdiff_image(image_path, expected_shape)
+        if expected_shape is None:
+            expected_shape = image.shape
+    return expected_shape
+
+
+def _score_absdiff_blocks(i_images, j_images, device, torch):
+    """Return float32 scores with rows from j_images and columns from i_images."""
+    i_array = np.stack(i_images)
+    i_tensor = torch.as_tensor(i_array, dtype=torch.float32, device=device)
+    rows = []
+    with torch.inference_mode():
+        for j_image in j_images:
+            j_tensor = torch.as_tensor(
+                j_image, dtype=torch.float32, device=device)
+            row = torch.sum(
+                torch.abs(i_tensor - j_tensor),
+                dim=(1, 2, 3),
+                dtype=torch.float32,
+            )
+            rows.append(row.detach().cpu().numpy())
+    return np.asarray(rows, dtype=np.float32)
+
+
+def _greedy_absdiff_order(score_matrix, is_sim):
+    image_count = score_matrix.shape[0]
+    if image_count == 0:
+        return []
+
+    next_id = 0
+    sorted_ids = [next_id]
+    for _ in io.progress_bar_generator(range(image_count - 1), "Sorting"):
+        id_ar = np.concatenate(
+            [score_matrix[:next_id, next_id],
+             score_matrix[next_id, next_id:]])
+        id_ar = np.argsort(id_ar)
+        remaining = np.setdiff1d(id_ar, sorted_ids, True)
+        next_id = int(remaining[0 if is_sim else -1])
+        sorted_ids.append(next_id)
+    return sorted_ids
+
+
+def _sort_absdiff_image_paths(image_paths, is_sim, device, torch,
+                              block_size=512):
+    image_count = len(image_paths)
+    if image_count <= 1:
+        return list(range(image_count))
+    if block_size <= 0:
+        raise ValueError("absdiff block_size must be positive")
+
+    expected_shape = _read_absdiff_image(image_paths[0]).shape
+    temp_fd, temp_name = tempfile.mkstemp(
+        prefix="dfl_absdiff_", suffix=".mmap")
+    os.close(temp_fd)
+    score_matrix = None
+    progress_open = False
+    try:
+        score_matrix = np.memmap(
+            temp_name, dtype=np.float32, mode="w+",
+            shape=(image_count, image_count))
+        score_matrix[:] = 0.0
+
+        block_count = (image_count + block_size - 1) // block_size
+        progress_count = block_count * (block_count + 1) // 2
+        io.progress_bar("Computing", progress_count)
+        progress_open = True
+
+        for j in range(0, image_count, block_size):
+            j_paths = image_paths[j:j + block_size]
+            j_images = [
+                _read_absdiff_image(path, expected_shape) for path in j_paths]
+            j_end = j + len(j_images)
+
+            for i in range(j, image_count, block_size):
+                i_paths = image_paths[i:i + block_size]
+                i_images = [
+                    _read_absdiff_image(path, expected_shape)
+                    for path in i_paths]
+                i_end = i + len(i_images)
+
+                scores = _score_absdiff_blocks(
+                    i_images, j_images, device, torch)
+                score_matrix[j:j_end, i:i_end] = scores
+                score_matrix[i:i_end, j:j_end] = scores.T
+                io.progress_bar_inc(1)
+
+        io.progress_bar_close()
+        progress_open = False
+        score_matrix.flush()
+        return _greedy_absdiff_order(score_matrix, is_sim)
+    finally:
+        try:
+            if progress_open:
+                io.progress_bar_close()
+        finally:
+            try:
+                if score_matrix is not None:
+                    score_matrix.flush()
+            finally:
+                if score_matrix is not None:
+                    mmap = getattr(score_matrix, "_mmap", None)
+                    if mmap is not None:
+                        mmap.close()
+                try:
+                    Path(temp_name).unlink()
+                except FileNotFoundError:
+                    pass
+
 def final_process(input_path, img_list, trash_img_list):
-    if len(trash_img_list) != 0:
-        parent_input_path = input_path.parent
-        trash_path = parent_input_path / (input_path.stem + '_trash')
-        trash_path.mkdir (exist_ok=True)
-
-        io.log_info ("Trashing %d items to %s" % ( len(trash_img_list), str(trash_path) ) )
-
-        for filename in pathex.get_image_paths(trash_path):
-            Path(filename).unlink()
-
-        for i in io.progress_bar_generator( range(len(trash_img_list)), "Moving trash", leave=False):
-            src = Path (trash_img_list[i][0])
-            dst = trash_path / src.name
-            try:
-                src.rename (dst)
-            except:
-                io.log_info ('fail to trashing %s' % (src.name) )
-
-        io.log_info ("")
-
-    if len(img_list) != 0:
-        for i in io.progress_bar_generator( [*range(len(img_list))], "Renaming", leave=False):
-            src = Path (img_list[i][0])
-            dst = input_path / ('%.5d_%s' % (i, src.name ))
-            try:
-                src.rename (dst)
-            except:
-                io.log_info ('fail to rename %s' % (src.name) )
-
-        for i in io.progress_bar_generator( [*range(len(img_list))], "Renaming"):
-            src = Path (img_list[i][0])
-            src = input_path / ('%.5d_%s' % (i, src.name))
-            dst = input_path / ('%.5d%s' % (i, src.suffix))
-            try:
-                src.rename (dst)
-            except:
-                io.log_info ('fail to rename %s' % (src.name) )
+    renames = []
+    for index, item in enumerate(img_list):
+        src = Path(item[0])
+        renames.append((src, src.with_name(f'{index:05d}{src.suffix}')))
+    rename_faces(input_path, renames, [Path(item[0]) for item in trash_img_list])
 
 sort_func_methods = {
     'blur':        ("blur", sort_by_blur),
@@ -930,6 +1062,8 @@ def main (input_path, sort_by_method=None):
         sort_by_method = key_list[id]
     else:
         sort_by_method = sort_by_method.lower()
+        sort_by_method = {'final-by-blur': 'final', 'final-by-size': 'final-fast'}.get(
+            sort_by_method, sort_by_method)
 
     desc, func = sort_func_methods[sort_by_method]
     img_list, trash_img_list = func(input_path)

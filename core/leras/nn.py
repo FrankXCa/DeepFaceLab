@@ -2,128 +2,196 @@
 Leras.
 
 like lighter keras.
-This is my lightweight neural network library written from scratch
-based on pure tensorflow without keras.
+This is my lightweight neural network library written from scratch.
 
-Provides:
-+ full freedom of tensorflow operations without keras model's restrictions
-+ easy model operations like in PyTorch, but in graph mode (no eager execution)
-+ convenient and understandable logic
+Phase 3A: torch-only foundation.
++ the TensorFlow graph/session layer is replaced by a torch foundation:
+  nn.torch (the torch module), nn.device (a torch.device placed through
+  the Phase 2 backend-neutral device abstraction), nn.floatx (torch
+  dtype), and the data-format helpers preserved from the official API
++ model/layer code creates parameters with device=nn.device and
+  dtype=nn.floatx and must not call torch.cuda.* directly
++ checkpoint/initialization contracts: see core.leras.checkpoint
+  (official DFL variable naming), core.leras.layers.Saveable
+  (official-format serialization, strict load), and
+  core.leras.initializers (initialization lifecycle)
++ Phase 4: core.leras.convert — the centralized checkpoint
+  compatibility/conversion engine: official pickled-dict format <->
+  torch, strict two-pass (all-or-nothing) conversion, declared
+  layout rules, optimizer-state mapping (iters/ms_/vs_/acc_),
+  structured deterministic reports, explicit reverse-export
+  rejection; no TensorFlow import (pickle + NumPy parsing of the
+  official format)
++ Phase 5: core.leras.models.ModelBase (nn.ModelBase) is the torch model
+  container (official TF session concepts replaced by native torch
+  execution: no variable_scope, no placeholder/feed_dict/tf_sess.run;
+  run() = no_grad forward returning NumPy) and models/ModelBase.py (the
+  top-level training lifecycle) runs on the torch foundation unchanged
+  except documented hardenings; the official TF leras ModelBase source is
+  preserved in core.leras.models.ModelBase_tf.py; model phases use native
+  torch autograd in onTrainOneIter;
+  nn.gradients is not stubbed (native torch autograd drives
+  single-device training); the torch nn.average_gv_list (Phase 12
+  multi-GPU replica gradient aggregation, core.leras.multidevice)
+  is available; Phase 12 Commit 2 adds the device-independent
+  replica mirror management (core.leras.multidevice.ReplicaPlan /
+  nn.ReplicaPlan: replica plan, mirror construction, alias-aware
+  canonical<->mirror parameter mapping, buffer policy, initial +
+  post-step sync, gradient-installation foundation, disposable
+  mirrors — exposed as nn.ReplicaPlan, nn.ReplicaPlanError and
+  nn.build_replica_mirrors); Phase 12 Commit 3 adds
+  mixed-precision validation ACROSS replica devices (all-device
+  capability validation via mixed_precision.
+  resolve_precision_devices — the ONE global PrecisionPlan of the
+  run; the one-global-GradScaler canonical-side precision step
+  nn.run_replica_precision_step: canonicalization, structural
+  validation, pre-unscale nonfinite policy, official aggregation,
+  canonical install, exactly one unscale/step/update per attempt
+  THROUGH THE INJECTED MODEL-LAYER HOOKS (the existing
+  ModelBase._mp_unscale_opt / _mp_opt_step / _mp_scaler_update bound
+  hooks — no native scaler calls in this module), Class B cleanup;
+  nn.clear_replica_grads: the
+  complete canonical + mirror grad cleanup; nn.replica_param_lists:
+  per-replica gradient-ownership parameter lists; the precision
+  error is nn.ReplicaPrecisionError)
 
-Reasons why we cannot import tensorflow or any tensorflow.sub modules right here:
-1) program is changing env variables based on DeviceConfig before import tensorflow
-2) multiprocesses will import tensorflow every spawn
+Remaining TensorFlow-dependent leras areas (later Phase 3 subphases /
+model phases): ops/* (Phase 3C migrated depth_to_space; Phase 3D
+migrated dssim, gaussian_blur, style_loss, pixel_norm; Phase 3E1
+migrated flatten, reshape_4D, average_tensor_list,
+total_variation_mse; Phase 3E2 migrated random_binomial; the rest of
+the official ops are preserved in ops/ops_tf.py and rebuilt in later
+subphases), optimizers/* (Phase 3E2 migrated the optimizer
+foundation, AdaBelief and RMSprop in torch; the TF reference is
+preserved in optimizers/optimizers_tf.py; nn.gradients is NOT stubbed
+under torch: Phase 5 single-device model code uses native torch
+autograd; average_gv_list (multi-GPU replica gradient averaging) is
+migrated to torch in Phase 12 (core.leras.multidevice, exposed as
+nn.average_gv_list)); archis/* (Phase 3F migrated ArchiBase and the
+DeepFakeArchi factory to torch - the official TF source is preserved in
+archis/archis_tf.py; Phase 3F also migrated the official discriminator
+classes CodeDiscriminator/PatchDiscriminator/UNetPatchDiscriminator in
+core.leras.models to torch - the official TF source is preserved in
+models/discriminators_tf.py); models/* (Phase 5 migrated the leras
+ModelBase container to torch - the official TF source is preserved in
+models/ModelBase_tf.py; Phase 10B migrated the official XSeg model to
+torch - the official TF source is preserved in models/XSeg_tf.py).
 
 NCHW speed up training for 10-20%.
 """
 
-import os
-import sys
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
-from pathlib import Path
+
 import numpy as np
-from core.interact import interact as io
-from .device import Devices
+
+from .device import Devices, DeviceConfig, ask_choose_device_idxs  # noqa: F401  (device layer owns selection semantics; nn.DeviceConfig / nn.ask_choose_device_idxs stay aliases for existing call sites)
+from .multidevice import (  # noqa: F401  (Phase 12: torch port of the official nn.average_gv_list replica gradient aggregation (Commit 1); device-independent replica mirror management (Commit 2); mixed-precision validation across replica devices (Commit 3))
+    average_gv_list,
+    ReplicaPlan,
+    ReplicaPlanError,
+    build_replica_mirrors,
+    ReplicaPrecisionError,
+    clear_replica_grads,
+    replica_param_lists,
+    run_replica_precision_step,
+)
 
 
 class nn():
     current_DeviceConfig = None
 
-    tf = None
-    tf_sess = None
-    tf_sess_config = None
-    tf_default_device_name = None
-    
+    # Phase 2: device-selection semantics live in core.leras.device and are
+    # exposed here as class attributes, because every call site uses
+    # `from core.leras import nn` (the class), not the nn.py module.
+    DeviceConfig = DeviceConfig
+    ask_choose_device_idxs = staticmethod(ask_choose_device_idxs)
+    # Phase 12 Commit 1: the torch port of the official nn.average_gv_list
+    # (replica gradient aggregation, core.leras.multidevice) is exposed here
+    # so `nn.average_gv_list` keeps working like the official call sites.
+    average_gv_list = staticmethod(average_gv_list)
+    # Phase 12 Commit 2: device-independent replica mirror management
+    # (core.leras.multidevice) — the ordered replica plan with its
+    # per-component mirror sets (disposable runtime state, never
+    # checkpoint-owned), the alias-aware canonical<->mirror parameter
+    # mapping, the buffer policy, the initial/post-step sync, the
+    # gradient-installation foundation and the plan lifecycle.
+    ReplicaPlan = ReplicaPlan
+    ReplicaPlanError = ReplicaPlanError
+    build_replica_mirrors = staticmethod(build_replica_mirrors)
+    # Phase 12 Commit 3: mixed precision across replica devices
+    # (core.leras.multidevice) — the one-global-scaler canonical-side
+    # precision step (pre-unscale nonfinite policy, canonicalization,
+    # official aggregation, canonical install, one unscale/step/
+    # update, Class B cleanup), the complete replica grad cleanup
+    # and the per-replica gradient-ownership parameter lists.
+    ReplicaPrecisionError = ReplicaPrecisionError
+    clear_replica_grads = staticmethod(clear_replica_grads)
+    replica_param_lists = staticmethod(replica_param_lists)
+    run_replica_precision_step = staticmethod(run_replica_precision_step)
+
+    torch = None
+    device = None
+
     data_format = None
     conv2d_ch_axis = None
     conv2d_spatial_axes = None
 
-    floatx = None
-    
+    floatx = None  # torch dtype
+
     @staticmethod
     def initialize(device_config=None, floatx="float32", data_format="NHWC"):
+        if device_config is None:
+            device_config = nn.getCurrentDeviceConfig()
+        nn.setCurrentDeviceConfig(device_config)
 
-        if nn.tf is None:
-            if device_config is None:
-                device_config = nn.getCurrentDeviceConfig()
-            nn.setCurrentDeviceConfig(device_config)
+        if nn.torch is None:
+            import torch
+            nn.torch = torch
 
-            # Manipulate environment variables before import tensorflow
+            # Torch foundation registries (Phase 3A: layers foundation and
+            # initializers; Phase 3C/3D/3E1: torch ops - depth_to_space,
+            # dssim, gaussian_blur, style_loss, pixel_norm, flatten,
+            # reshape_4D, average_tensor_list, total_variation_mse;
+            # Phase 3E2: torch optimizers - OptimizerBase, AdaBelief,
+            # RMSprop + the random_binomial op; Phase 3F: torch archis -
+            # ArchiBase, the DeepFakeArchi factory (Encoder/Inter/Decoder
+            # block classes) and the official discriminator classes
+            # (CodeDiscriminator, PatchDiscriminator,
+            # UNetPatchDiscriminator; Phase 5: the torch ModelBase
+            # container; Phase 10B: the torch XSeg model). The remaining
+            # leras subpackages (remaining ops) are rebuilt in later Phase
+            # 3 subphases / model phases and are imported by their own
+            # subphase entry points.
+            import core.leras.layers  # noqa: F401
+            import core.leras.initializers  # noqa: F401
+            import core.leras.checkpoint  # noqa: F401
+            import core.leras.ops  # noqa: F401
+            import core.leras.optimizers  # noqa: F401  (Phase 3E2: torch optimizers)
+            import core.leras.archis  # noqa: F401  (Phase 3F: torch archis foundation)
+            import core.leras.models  # noqa: F401  (Phase 3F: torch discriminator classes;
+                                          #  Phase 5: torch nn.ModelBase container — the
+                                          #  official TF XSeg foundation stays behind the
+                                          #  hasattr(nn, 'tf') guard in that __init__)
 
-            first_run = False
-            if len(device_config.devices) != 0:
-                if sys.platform[0:3] == 'win':
-                    # Windows specific env vars
-                    if all( [ x.name == device_config.devices[0].name for x in device_config.devices ] ):
-                        devices_str = "_" + device_config.devices[0].name.replace(' ','_')
-                    else:
-                        devices_str = ""
-                        for device in device_config.devices:
-                            devices_str += "_" + device.name.replace(' ','_')
+        torch = nn.torch
 
-                    compute_cache_path = Path(os.environ['APPDATA']) / 'NVIDIA' / ('ComputeCache' + devices_str)
-                    if not compute_cache_path.exists():
-                        first_run = True
-                        compute_cache_path.mkdir(parents=True, exist_ok=True)
-                    os.environ['CUDA_CACHE_PATH'] = str(compute_cache_path)
-            
-            if first_run:
-                io.log_info("Caching GPU kernels...")
-
-            import tensorflow
-
-            tf_version = tensorflow.version.VERSION
-            #if tf_version is None:
-            #    tf_version = tensorflow.version.GIT_VERSION
-            if tf_version[0] == 'v':
-                tf_version = tf_version[1:]
-            if tf_version[0] == '2':
-                tf = tensorflow.compat.v1
-            else:
-                tf = tensorflow
-
-            import logging
-            # Disable tensorflow warnings
-            tf_logger = logging.getLogger('tensorflow')
-            tf_logger.setLevel(logging.ERROR)
-            
-            if tf_version[0] == '2':
-                tf.disable_v2_behavior()
-            nn.tf = tf
-
-            # Initialize framework
-            import core.leras.ops
-            import core.leras.layers
-            import core.leras.initializers
-            import core.leras.optimizers
-            import core.leras.models
-            import core.leras.archis
-            
-            # Configure tensorflow session-config
-            if len(device_config.devices) == 0:
-                config = tf.ConfigProto(device_count={'GPU': 0})
-                nn.tf_default_device_name = '/CPU:0'
-            else:
-                nn.tf_default_device_name = f'/{device_config.devices[0].tf_dev_type}:0'
-                
-                config = tf.ConfigProto()
-                config.gpu_options.visible_device_list = ','.join([str(device.index) for device in device_config.devices])
-                
-            config.gpu_options.force_gpu_compatible = True
-            config.gpu_options.allow_growth = True
-            nn.tf_sess_config = config
-            
-        if nn.tf_sess is None:
-            nn.tf_sess = tf.Session(config=nn.tf_sess_config)
+        # Device placement goes through the Phase 2 backend-neutral
+        # device abstraction: CPU when no device is selected, otherwise
+        # the backend (CUDA today; AMD/Intel future) resolves the
+        # torch.device. No CUDA-specific call appears here.
+        if len(device_config.devices) == 0:
+            nn.device = torch.device('cpu')
+        else:
+            from .device import get_torch_device
+            nn.device = get_torch_device(device_config.devices[0])
 
         if floatx == "float32":
-            floatx = nn.tf.float32
+            nn.set_floatx(torch.float32)
         elif floatx == "float16":
-            floatx = nn.tf.float16
+            nn.set_floatx(torch.float16)
         else:
             raise ValueError(f"unsupported floatx {floatx}")
-        nn.set_floatx(floatx)
         nn.set_data_format(data_format)
 
     @staticmethod
@@ -131,11 +199,51 @@ class nn():
         Devices.initialize_main_env()
 
     @staticmethod
-    def set_floatx(tf_dtype):
+    def init_weights(target):
+        """Torch form of the official ``nn.init_weights``: apply the
+        per-parameter initializers that ``target`` (a torch module,
+        e.g. a LayerBase) registered in ``build_weights`` (via
+        ``register_param_initializers``/``get_param_initializers``,
+        keyed by the torch registered parameter name) to its DIRECT
+        parameters and buffers.
+
+        - a parameter without a registered initializer keeps the value
+          given at construction (explicit, never filled silently);
+        - the DFL ``ca`` initializer placeholder fails loudly until its
+          subprocess batch generation lands in Phase 3B;
+        - modules composing sub-layers (archis) override
+          ``init_weights()`` to cascade to their children, like the
+          official archis do.
+        """
+        if not isinstance(target, nn.torch.nn.Module):
+            return
+
+        torch = nn.torch
+        registered = target.get_param_initializers()
+        direct = dict(target.named_parameters(recurse=False))
+        direct.update(dict(target.named_buffers(recurse=False)))
+
+        for name, param in direct.items():
+            initializer = registered.get(name)
+            if initializer is None:
+                continue
+            if initializer is nn.initializers.ca:
+                raise NotImplementedError(
+                    f"parameter '{name}' uses nn.initializers.ca whose "
+                    "batch generation is not implemented yet (Phase 3B)"
+                )
+            with torch.no_grad():
+                shape = tuple(param.shape)
+                param.copy_(
+                    initializer(shape, dtype=param.dtype).to(device=param.device)
+                )
+
+    @staticmethod
+    def set_floatx(torch_dtype):
         """
         set default float type for all layers when dtype is None for them
         """
-        nn.floatx = tf_dtype
+        nn.floatx = torch_dtype
 
     @staticmethod
     def set_data_format(data_format):
@@ -165,6 +273,16 @@ class nn():
         if to_data_format == from_data_format:
             return x
 
+        # torch tensors use the native (autograd-safe) permute: np.transpose
+        # would route through Tensor.__array__ (Tensor.numpy()), which
+        # raises for tensors that require grad - breaking every NHWC
+        # forward pass under autograd (the official CPU training path)
+        if nn.torch is not None and isinstance(x, nn.torch.Tensor):
+            if to_data_format == "NHWC":
+                return x.permute(0, 2, 3, 1)
+            elif to_data_format == "NCHW":
+                return x.permute(0, 3, 1, 2)
+
         if to_data_format == "NHWC":
             return np.transpose(x, (0,2,3,1) )
         elif to_data_format == "NCHW":
@@ -184,117 +302,17 @@ class nn():
 
     @staticmethod
     def reset_session():
-        if nn.tf is not None:
-            if nn.tf_sess is not None:
-                nn.tf.reset_default_graph()
-                nn.tf_sess.close()
-                nn.tf_sess = nn.tf.Session(config=nn.tf_sess_config)
+        # Torch foundation: there is no TF graph/session to reset; memory is
+        # managed by torch's caching allocator. Kept as an API no-op so
+        # existing call sites (reworked in later phases) keep working.
+        pass
 
     @staticmethod
     def close_session():
-        if nn.tf_sess is not None:
-            nn.tf.reset_default_graph()
-            nn.tf_sess.close()
-            nn.tf_sess = None
+        pass
 
-    @staticmethod
-    def ask_choose_device_idxs(choose_only_one=False, allow_cpu=True, suggest_best_multi_gpu=False, suggest_all_gpu=False):
-        devices = Devices.getDevices()
-        if len(devices) == 0:
-            return []
-
-        all_devices_indexes = [device.index for device in devices]
-
-        if choose_only_one:
-            suggest_best_multi_gpu = False
-            suggest_all_gpu = False
-
-        if suggest_all_gpu:
-            best_device_indexes = all_devices_indexes
-        elif suggest_best_multi_gpu:
-            best_device_indexes = [device.index for device in devices.get_equal_devices(devices.get_best_device()) ]
-        else:
-            best_device_indexes = [ devices.get_best_device().index ]
-        best_device_indexes = ",".join([str(x) for x in best_device_indexes])
-
-        io.log_info ("")
-        if choose_only_one:
-            io.log_info ("Choose one GPU idx.")
-        else:
-            io.log_info ("Choose one or several GPU idxs (separated by comma).")
-        io.log_info ("")
-
-        if allow_cpu:
-            io.log_info ("[CPU] : CPU")
-        for device in devices:
-            io.log_info (f"  [{device.index}] : {device.name}")
-
-        io.log_info ("")
-
-        while True:
-            try:
-                if choose_only_one:
-                    choosed_idxs = io.input_str("Which GPU index to choose?", best_device_indexes)
-                else:
-                    choosed_idxs = io.input_str("Which GPU indexes to choose?", best_device_indexes)
-
-                if allow_cpu and choosed_idxs.lower() == "cpu":
-                    choosed_idxs = []
-                    break
-
-                choosed_idxs = [ int(x) for x in choosed_idxs.split(',') ]
-
-                if choose_only_one:
-                    if len(choosed_idxs) == 1:
-                        break
-                else:
-                    if all( [idx in all_devices_indexes for idx in choosed_idxs] ):
-                        break
-            except:
-                pass
-        io.log_info ("")
-
-        return choosed_idxs
-
-    class DeviceConfig():
-        @staticmethod
-        def ask_choose_device(*args, **kwargs):
-            return nn.DeviceConfig.GPUIndexes( nn.ask_choose_device_idxs(*args,**kwargs) )
-        
-        def __init__ (self, devices=None):
-            devices = devices or []
-
-            if not isinstance(devices, Devices):
-                devices = Devices(devices)
-
-            self.devices = devices
-            self.cpu_only = len(devices) == 0
-
-        @staticmethod
-        def BestGPU():
-            devices = Devices.getDevices()
-            if len(devices) == 0:
-                return nn.DeviceConfig.CPU()
-
-            return nn.DeviceConfig([devices.get_best_device()])
-
-        @staticmethod
-        def WorstGPU():
-            devices = Devices.getDevices()
-            if len(devices) == 0:
-                return nn.DeviceConfig.CPU()
-
-            return nn.DeviceConfig([devices.get_worst_device()])
-
-        @staticmethod
-        def GPUIndexes(indexes):
-            if len(indexes) != 0:
-                devices = Devices.getDevices().get_devices_from_index_list(indexes)
-            else:
-                devices = []
-
-            return nn.DeviceConfig(devices)
-
-        @staticmethod
-        def CPU():
-            return nn.DeviceConfig([])
+    # Phase 2: device-selection semantics (DeviceConfig, ask_choose_device_idxs)
+    # live in core.leras.device and are exposed on this class, so
+    # `nn.DeviceConfig.*` and `nn.ask_choose_device_idxs(...)` keep working
+    # for all existing call sites (`from core.leras import nn`, see the
+    # import at the top of this file).

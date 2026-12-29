@@ -393,9 +393,21 @@ class InteractBase(object):
         except:
             sq.put (False)
 
+    @staticmethod
+    def _stdin_fd():
+        # Embedded callers can replace stdin with a stream that a child
+        # process cannot open, or run without stdin altogether.
+        try:
+            return sys.stdin.fileno()
+        except (AttributeError, OSError, ValueError):
+            return None
+
     def input_in_time (self, str, max_time_sec):
+        fd = self._stdin_fd()
+        if fd is None:
+            return False
         sq = multiprocessing.Queue()
-        p = multiprocessing.Process(target=self.input_process, args=( sys.stdin.fileno(), sq, str))
+        p = multiprocessing.Process(target=self.input_process, args=(fd, sq, str))
         p.daemon = True
         p.start()
         t = time.time()
@@ -411,9 +423,8 @@ class InteractBase(object):
         p.terminate()
         p.join()
 
-        old_stdin = sys.stdin
-        sys.stdin = os.fdopen( os.dup(sys.stdin.fileno()) )
-        old_stdin.close()
+        # The child owns its input wrapper. Closing the parent's stdin can
+        # leave fd 0 available for the next Windows spawn pipe.
         return inp
 
     def input_process_skip_pending(self, stdin_fd):
@@ -426,19 +437,15 @@ class InteractBase(object):
                 pass
 
     def input_skip_pending(self):
-        if is_colab:
-            # currently it does not work on Colab
+        fd = self._stdin_fd()
+        if is_colab or fd is None or not os.isatty(fd):
             return
-        """
-        skips unnecessary inputs between the dialogs
-        """
-        p = multiprocessing.Process(target=self.input_process_skip_pending, args=( sys.stdin.fileno(), ))
+        p = multiprocessing.Process(target=self.input_process_skip_pending, args=(fd,))
         p.daemon = True
         p.start()
         time.sleep(0.5)
         p.terminate()
         p.join()
-        sys.stdin = os.fdopen( sys.stdin.fileno() )
 
 
 class InteractDesktop(InteractBase):

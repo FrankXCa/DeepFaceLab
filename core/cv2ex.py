@@ -24,12 +24,10 @@ def cv2_imread(filename, flags=cv2.IMREAD_UNCHANGED, loader_func=None, verbose=T
 
 def cv2_imwrite(filename, img, *args):
     ret, buf = cv2.imencode( Path(filename).suffix, img, *args)
-    if ret == True:
-        try:
-            with open(filename, "wb") as stream:
-                stream.write( buf )
-        except:
-            pass
+    if not ret:
+        raise OSError(f"Cannot encode image for {filename}")
+    with open(filename, "wb") as stream:
+        stream.write(buf)
 
 def cv2_resize(x, *args, **kwargs):
     h,w,c = x.shape
@@ -37,4 +35,3 @@ def cv2_resize(x, *args, **kwargs):
     
     x = imagelib.normalize_channels(x, c)
     return x
-    

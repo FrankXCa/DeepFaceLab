@@ -1,3 +1,44 @@
+"""Top-level training lifecycle (models.ModelBase) — Phase 5.
+
+Official DeepFaceLab source (baseline e4b7543ffa1d73b26fce1e31852727f658ba490c)
+kept source-compatible with the torch foundation: every dependency of this
+file is backend-neutral (interact / cv2 / pathex / imagelib / pickle / the
+torch ``core.leras.nn`` — only ``nn.initialize`` / ``nn.DeviceConfig`` /
+``nn.close_session`` are used from leras, all of which exist in the torch
+foundation), so no TF session, placeholder or feed_dict concept appears
+here. The model-owned hooks (``on_initialize_options`` / ``on_initialize`` /
+``onSave`` / ``onTrainOneIter`` / ``onGetPreview``) are what the torch model
+phases (SAEHD/AMP/XSeg/Quick96) implement on top of this lifecycle; the
+training step itself (forward/loss/backward/optimizer) is model-owned in
+official DFL and stays model-owned in torch (native autograd — the
+optimizer's ``get_update_op`` is the official step contract).
+
+Phase 5 hardenings adopted from USER_LEGACY (see docs record; the rest of
+the file is the official code verbatim):
+
+- ``enable_default_options_autosave()`` / ``disable_default_options_autosave()``
+  hook (official behavior is the default — ``_default_options_autosave``
+  starts True so first-run models still snapshot ``default_options.dat``
+  exactly like official DFL; USER_LEGACY flipped the default, which would
+  have silently changed official model behavior, so only the escape hatch
+  was adopted — none of the torch model ports call it: SAEHD and AMP keep
+  the official unconditional first-run snapshot (Phase 7 Q4); the hook is
+  exercised by the Model_Dummy smoke tests);
+- ``save()`` writes the summary text with ``encoding='utf-8',
+  errors='ignore'`` (official write crashed on non-ASCII option values
+  under non-UTF-8 console code pages; ASCII output is byte-identical);
+- ``get_loss_history_preview`` hardening: the auto-scale for the loss
+  history strip uses the last-1/5 tail with an empty-tail fallback and an
+  ``isfinite``/positive guard (official: the raw last-1/5 mean crashed on
+  very short histories and produced NaN scaling on non-finite losses).
+
+Deliberately NOT adopted from USER_LEGACY: its ``create_backup`` filename
+comprehension change (``for filename in ...`` instead of ``for _, filename
+in ...``) — that change only works because legacy models return bare
+filename strings, which breaks the official ``[[model, filename], ...]``
+contract this class documents and that official SAEHD and the external
+torch ports all use.
+"""
 import colorsys
 import inspect
 import json
@@ -13,14 +54,27 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import torch
+
 from core import imagelib, pathex
 from core.cv2ex import *
 from core.interact import interact as io
 from core.leras import nn
-from samplelib import SampleGeneratorBase
+from samplelib import SampleGeneratorBase, SampleLoader, SampleType
+from samplelib.SampleLoader import PackedFacesetDataError
+
+
+class SkippedGeneratorStep(RuntimeError):
+    """GradScaler rejected one generator update; retry with its new scale."""
+
+
+class PretrainingDataError(ValueError):
+    """The enabled pretraining mode has no usable user-supplied faceset."""
 
 
 class ModelBase(object):
+    optional_backup_pairs = ()
+
     def __init__(self, is_training=False,
                        is_exporting=False,
                        saved_models_path=None,
@@ -32,6 +86,7 @@ class ModelBase(object):
                        force_model_name=None,
                        force_gpu_idxs=None,
                        cpu_only=False,
+                       precision='off',
                        debug=False,
                        force_model_class_name=None,
                        silent_start=False,
@@ -45,6 +100,16 @@ class ModelBase(object):
         self.pretrained_model_path = pretrained_model_path
         self.no_preview = no_preview
         self.debug = debug
+        # Phase 8: the requested training precision mode ('off' |
+        # 'fp16' | 'bf16'). A runtime-only constructor channel,
+        # exactly like cpu_only/force_gpu_idxs above: it is NOT a
+        # model option (no data.dat key, no io prompt, no state
+        # file — Phase 7 D-6), so old checkpoints resume in any
+        # mode and the mode can change on restart. Resolved (and
+        # capability-checked) lazily on the first training step.
+        self.precision = precision
+        self._mp_plan = None    # mixed_precision.PrecisionPlan, resolved once
+        self._mp_scaler = None  # fp16-only torch.amp.GradScaler; never persisted
 
         self.model_class_name = model_class_name = Path(inspect.getmodule(self).__file__).parent.name.rsplit("_", 1)[1]
 
@@ -166,6 +231,11 @@ class ModelBase(object):
         ####
         self.default_options_path = saved_models_path / f'{self.model_class_name}_default_options.dat'
         self.default_options = {}
+        # Phase 5 (USER_LEGACY hook, official behavior kept as default):
+        # USER_LEGACY started this False (its torch AMP disables the
+        # snapshot); official DFL always snapshots first-run options, so
+        # the default stays True and models may opt out explicitly.
+        self._default_options_autosave = True
         if self.default_options_path.exists():
             try:
                 self.default_options = pickle.loads ( self.default_options_path.read_bytes() )
@@ -176,10 +246,11 @@ class ModelBase(object):
         self.batch_size = self.load_or_def_option('batch_size', 1)
         #####
 
-        io.input_skip_pending()
+        if self.is_training or not silent_start:
+            io.input_skip_pending()
         self.on_initialize_options()
 
-        if self.is_first_run():
+        if self._default_options_autosave and self.is_first_run():
             # save as default options only for first run model initialize
             self.default_options_path.write_bytes( pickle.dumps (self.options) )
 
@@ -370,6 +441,102 @@ class ModelBase(object):
     def get_pretraining_data_path(self):
         return self.pretraining_data_path
 
+    def validate_pretraining_data(self):
+        """Validate and load the external faceset selected for pretraining.
+
+        This deliberately reuses ``SampleLoader`` for semantic validation.
+        The small checks before it only distinguish structural failures that
+        can be reported truthfully without duplicating the DFLIMG/packed-
+        faceset parser.  ``SampleLoader`` caches the result, so the model's
+        later ``SampleGeneratorFace`` construction does not load it twice.
+        """
+        samples_path = self.get_pretraining_data_path()
+        supply_hint = (
+            'Supply a compatible external faceset with '
+            '--pretraining-data-dir "<PRETRAIN_DATA_DIR>".'
+        )
+
+        if samples_path is None:
+            raise PretrainingDataError(
+                f"Pretraining mode is enabled, but no pretraining data "
+                f"directory was supplied. {supply_hint}"
+            )
+
+        samples_path = Path(samples_path)
+        if not samples_path.exists():
+            raise PretrainingDataError(
+                f"Pretraining data directory does not exist: "
+                f"{samples_path}. {supply_hint}"
+            )
+        if not samples_path.is_dir():
+            raise PretrainingDataError(
+                f"Pretraining data path is not a directory: "
+                f"{samples_path}. {supply_hint}"
+            )
+
+        packed_path = samples_path / 'faceset.pak'
+        # ``SampleLoader`` currently recognizes unpacked DFL metadata only
+        # through DFLIMG's lowercase .jpg branch.  Other ordinary image
+        # extensions accepted elsewhere in the application are not face
+        # samples here; keep the preflight aligned with that loader truth.
+        image_paths = [
+            path for path in pathex.get_image_paths(samples_path)
+            if Path(path).suffix == '.jpg'
+        ]
+        if not packed_path.is_file() and not image_paths:
+            raise PretrainingDataError(
+                f"Pretraining data directory contains no candidate face "
+                f"samples: {samples_path}. Expected a top-level faceset.pak "
+                f"or top-level lowercase .jpg DFL face images; subdirectories are "
+                f"not scanned. {supply_hint}"
+            )
+
+        try:
+            samples = SampleLoader.load(
+                SampleType.FACE, samples_path, raise_on_error=True
+            )
+        except PackedFacesetDataError as exc:
+            raise PretrainingDataError(
+                f"Pretraining data contains an unreadable or malformed "
+                f"faceset.pak: {packed_path}. {supply_hint}"
+            ) from exc
+
+        if len(samples) == 0:
+            raise PretrainingDataError(
+                f"Pretraining data directory contains no valid DFL face "
+                f"samples: {samples_path}. Check that the images or "
+                f"faceset.pak contain DeepFaceLab face metadata. "
+                f"{supply_hint}"
+            )
+
+        invalid_landmark_samples = []
+        for index, sample in enumerate(samples):
+            landmarks = sample.landmarks
+            usable = (
+                isinstance(landmarks, np.ndarray)
+                and landmarks.shape == (68, 2)
+                and np.issubdtype(landmarks.dtype, np.number)
+                and np.isfinite(landmarks).all()
+            )
+            if not usable:
+                invalid_landmark_samples.append(index)
+
+        if invalid_landmark_samples:
+            first_index = invalid_landmark_samples[0]
+            raise PretrainingDataError(
+                f"Pretraining data contains {len(invalid_landmark_samples)} "
+                f"sample(s) without usable 68x2 face landmarks "
+                f"(first sample index: {first_index}): {samples_path}. "
+                f"Landmarks are required by the training sample processor. "
+                f"{supply_hint}"
+            )
+
+        io.log_info(
+            f"Pretraining data: loaded {len(samples)} valid face samples "
+            f"from user-supplied directory: {samples_path}"
+        )
+        return samples
+
     def get_target_iter(self):
         return self.target_iter
 
@@ -388,7 +555,10 @@ class ModelBase(object):
         return self.preview_history_writer
 
     def save(self):
-        Path( self.get_summary_path() ).write_text( self.get_summary_text() )
+        # Phase 5 (USER_LEGACY hardening): utf-8 + errors='ignore' so
+        # non-ASCII option values cannot crash the save on non-UTF-8
+        # console code pages (ASCII output is byte-identical).
+        Path( self.get_summary_path() ).write_text( self.get_summary_text(), encoding='utf-8', errors='ignore' )
 
         self.onSave()
 
@@ -408,14 +578,27 @@ class ModelBase(object):
                 self.autobackup_start_time += self.autobackup_hour*3600
                 self.create_backup()
 
+    def get_backup_paths(self):
+        # B copies the last saved state. A newly enabled discriminator may
+        # still be unsaved, and a disabled one can have weights to resume.
+        names = {filename for _, filename in self.get_model_filename_list()}
+        for pair in self.optional_backup_pairs:
+            if any(Path(self.get_strpath_storage_for_file(f)).exists() for f in pair):
+                names.update(pair)
+            else:
+                names.difference_update(pair)
+        return [Path(self.get_strpath_storage_for_file(f)) for f in sorted(names)]
+
     def create_backup(self):
         io.log_info ("Creating backup...", end='\r')
 
-        if not self.autobackups_path.exists():
-            self.autobackups_path.mkdir(exist_ok=True)
-
-        bckp_filename_list = [ self.get_strpath_storage_for_file(filename) for _, filename in self.get_model_filename_list() ]
-        bckp_filename_list += [ str(self.get_summary_path()), str(self.model_data_path) ]
+        files = self.get_backup_paths()
+        files.extend([Path(self.get_summary_path()), self.model_data_path])
+        for path in files:
+            if not path.is_file():
+                io.log_err(f"Backup skipped. Missing saved file: {path.name}")
+                return
+        self.autobackups_path.mkdir(exist_ok=True)
 
         for i in range(24,0,-1):
             idx_str = '%.2d' % i
@@ -433,17 +616,14 @@ class ModelBase(object):
 
             if i == 1:
                 idx_backup_path.mkdir(exist_ok=True)
-                for filename in bckp_filename_list:
-                    shutil.copy ( str(filename), str(idx_backup_path / Path(filename).name) )
+                for path in files:
+                    shutil.copy(path, idx_backup_path / path.name)
 
-                previews = self.get_previews()
-                plist = []
-                for i in range(len(previews)):
-                    name, bgr = previews[i]
-                    plist += [ (bgr, idx_backup_path / ( ('preview_%s.jpg') % (name))  )  ]
-
-                if len(plist) != 0:
-                    self.get_preview_history_writer().post(plist, self.loss_history, self.iter)
+                # Finish the backup before another B rotates this slot or
+                # the trainer exits. Regular preview history stays async.
+                previews = [(bgr, idx_backup_path / f'preview_{name}.jpg')
+                            for name, bgr in self.get_previews()]
+                PreviewHistoryWriter.write(previews, self.loss_history, self.iter)
 
     def debug_one_iter(self):
         images = []
@@ -468,7 +648,98 @@ class ModelBase(object):
     def should_save_preview_history(self):
         return (not io.is_colab() and self.iter % 10 == 0) or (io.is_colab() and self.iter % 100 == 0)
 
+    #### Phase 8: mixed-precision training plumbing (runtime-only).
+    ####
+    #### The precision MODE ('off' | 'fp16' | 'bf16') is a constructor
+    #### channel like cpu_only; it is resolved against the chosen device
+    #### exactly once, on the first training step. An unsupported
+    #### mode/device pair fails EXPLICITLY there (no silent fallback,
+    #### plan v2 Milestone E). In 'off' mode every helper degenerates
+    #### to the exact Phase 6B/7 code path (nullcontext + no scaler),
+    #### and fp16 is CUDA-only while bf16 needs Ampere+ on GPU (see
+    #### core/leras/mixed_precision.py for the full policy).
+    def _mp_ensure_resolved(self):
+        if self._mp_plan is not None:
+            return
+        from core.leras import mixed_precision as mp
+        self._mp_plan = mp.resolve_precision(self.precision, nn.device)
+        self._mp_scaler = self._mp_plan.make_scaler()
+        if self.is_training:
+            io.log_info (f"Training precision: {self._mp_plan.describe()}")
+
+    def _mp_autocast(self):
+        # context manager wrapping the safe-forward region in this
+        # plan's dtype (nullcontext in 'off' mode); resolution is
+        # forced so a directly-called train closure can never run in
+        # a silently wrong mode
+        self._mp_ensure_resolved()
+        return self._mp_plan.autocast_context()
+
+    def _mp_backward(self, loss_vec):
+        # official nn.gradients(loss, vars) == the batch SUM over the
+        # per-sample loss vector == explicit-grad backward; under fp16
+        # the vector is first scaled by the shared GradScaler (the
+        # true unscaled gradients are exposed by _mp_unscale_opt
+        # before the update op, so the clip inside it is unscaled)
+        if self._mp_scaler is not None:
+            loss_vec = self._mp_scaler.scale(loss_vec)
+        torch.autograd.backward(loss_vec, torch.ones_like(loss_vec))
+
+    def _mp_unscale_opt(self, opt, active_weights=None):
+        # the native torch-recipe step: expose the true (unscaled)
+        # fp32 gradients BEFORE the update op, so the clip inside
+        # it sees unscaled values (no-op for off/bf16)
+        if self._mp_scaler is not None:
+            if active_weights is not None:
+                opt._grad_scaler_active_weights = tuple(active_weights)
+            try:
+                self._mp_scaler.unscale_(opt)
+            except Exception:
+                opt._grad_scaler_active_weights = None
+                raise
+
+    def _mp_opt_step(self, opt, grads_vars):
+        # the native overflow-aware parameter update for the DFL
+        # custom update op: under fp16, GradScaler.step SKIPS the
+        # update (opt.step(grads_vars) — the official update op)
+        # when its overflow check fired, so an overflow can never
+        # corrupt the weights; in off/bf16 the update op runs
+        # directly (the exact Phase 6B/7 code path)
+        if self._mp_scaler is not None:
+            before = int(opt.iterations.item()) if hasattr(opt, 'iterations') else None
+            try:
+                self._mp_scaler.step(opt, grads_vars)
+            finally:
+                if hasattr(opt, '_grad_scaler_active_weights'):
+                    opt._grad_scaler_active_weights = None
+            return before is None or int(opt.iterations.item()) == before + 1
+        else:
+            opt.get_update_op(grads_vars)()
+            return True
+
+    def _mp_scaler_update(self):
+        # per optimizer-group step: overflow check + scale bookkeeping
+        # (no-op for off/bf16, which carry no scaler)
+        if self._mp_scaler is not None:
+            self._mp_scaler.update()
+
+    def _mp_run_generator(self, closure, *args):
+        """Complete one G update, retrying finite-gradient scale overflows.
+
+        Reuses the already fetched sample. A nonfinite forward raises a
+        separate error from the closure and is never retried or recorded.
+        """
+        attempts = 16 if self._mp_scaler is not None else 1
+        for attempt in range(attempts):
+            try:
+                return closure(*args)
+            except SkippedGeneratorStep:
+                if attempt + 1 == attempts:
+                    raise FloatingPointError(
+                        f"FP16 generator update skipped {attempts} times")
+
     def train_one_iter(self):
+        self._mp_ensure_resolved()
 
         iter_time = time.time()
         losses = self.onTrainOneIter()
@@ -505,7 +776,25 @@ class ModelBase(object):
         self.generate_next_samples()
 
     def finalize(self):
+        # Deterministic teardown of every OS process this model
+        # owns: the preview-history writer (spawned on the first
+        # preview post when write_preview_history is on) and the
+        # training sample generators (subprocess workers when not
+        # in debug mode). Python reaps daemon children only on a
+        # clean interpreter exit, so without these closes a
+        # crashed / killed session leaves them orphaned.
+        writer = getattr(self, 'preview_history_writer', None)
+        if writer is not None:
+            writer.close()
+        for generator in (getattr(self, 'generator_list', None) or []):
+            generator.close()
         nn.close_session()
+
+    def enable_default_options_autosave(self):
+        self._default_options_autosave = True
+
+    def disable_default_options_autosave(self):
+        self._default_options_autosave = False
 
     def is_first_run(self):
         return self.iter == 0
@@ -617,7 +906,17 @@ class ModelBase(object):
                             for col in range(w)
                         ]
 
-            plist_abs_max = np.mean(loss_history[ len(loss_history) // 5 : ]) * 2
+            # Phase 5 (USER_LEGACY hardening): the auto-scale for the
+            # loss strip uses the last-1/5 tail with an empty-tail
+            # fallback and a finite/positive guard — the official raw
+            # mean crashed on very short histories and produced NaN
+            # scaling on non-finite losses.
+            tail = loss_history[len(loss_history) // 5 :]
+            if tail.size == 0:
+                tail = loss_history
+            plist_abs_max = float(np.mean(tail) * 2.0)
+            if not np.isfinite(plist_abs_max) or plist_abs_max <= 0.0:
+                plist_abs_max = max(1.0, float(np.max(np.abs(loss_history)) or 1.0))
 
             for col in range(0, w):
                 for p in range(0,loss_count):
@@ -653,30 +952,67 @@ class PreviewHistoryWriter():
         self.p.daemon = True
         self.p.start()
 
+    @staticmethod
+    def write(plist, loss_history, iteration):
+        graphs = {}
+        for preview, filepath in plist:
+            filepath = Path(filepath)
+            try:
+                width, channels = preview.shape[1:]
+                key = (width, channels)
+                if key not in graphs:
+                    graphs[key] = ModelBase.get_loss_history_preview(loss_history, iteration, width, channels)
+                img = (np.concatenate([graphs[key], preview], axis=0) * 255).astype(np.uint8)
+                filepath.parent.mkdir(parents=True, exist_ok=True)
+                cv2_imwrite(filepath, img)
+            except (OSError, cv2.error) as error:
+                # A locked preview must not stop the writer or skip the other images.
+                io.log_err(f"Could not write preview {filepath.name}: {error}")
+
     def process(self, sq):
         while True:
-            while not sq.empty():
-                plist, loss_history, iter = sq.get()
-
-                preview_lh_cache = {}
-                for preview, filepath in plist:
-                    filepath = Path(filepath)
-                    i = (preview.shape[1], preview.shape[2])
-
-                    preview_lh = preview_lh_cache.get(i, None)
-                    if preview_lh is None:
-                        preview_lh = ModelBase.get_loss_history_preview(loss_history, iter, preview.shape[1], preview.shape[2])
-                        preview_lh_cache[i] = preview_lh
-
-                    img = (np.concatenate ( [preview_lh, preview], axis=0 ) * 255).astype(np.uint8)
-
-                    filepath.parent.mkdir(parents=True, exist_ok=True)
-                    cv2_imwrite (filepath, img )
-
-            time.sleep(0.01)
+            item = sq.get()
+            if item is None:
+                return
+            self.write(*item)
 
     def post(self, plist, loss_history, iter):
         self.sq.put ( (plist, loss_history, iter) )
+
+    def close(self):
+        # Deterministic shutdown of the writer process this model
+        # owns (idempotent): a graceful None sentinel first (the
+        # child exits after its current item), then a bounded
+        # terminate fallback if the child is stuck. Without this,
+        # the daemon process is only reaped when the host
+        # interpreter exits cleanly, and a crashed / killed / hung
+        # session orphans it (it keeps spinning and pinning its
+        # queues).
+        p = self.p
+        if p is None:
+            return
+        self.p = None
+        if p.is_alive():
+            try:
+                self.sq.put ( None )
+            except Exception:
+                pass
+            deadline = time.time() + 5
+            while p.is_alive() and time.time() < deadline:
+                time.sleep(0.05)
+            if p.is_alive():
+                p.terminate()
+            p.join(10)
+        try:
+            # Never let the interpreter shutdown join this queue's
+            # feeder thread: if it is still blocked in a pipe write
+            # to a worker that is already gone, the join would hang
+            # the process forever. The feeder is a daemon thread and
+            # is simply abandoned at exit.
+            self.sq.cancel_join_thread()
+            self.sq.close()
+        except Exception:
+            pass
 
     # disable pickling
     def __getstate__(self):

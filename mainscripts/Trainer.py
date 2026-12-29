@@ -28,6 +28,7 @@ def trainerThread (s2c, c2s, e,
                     execute_programs = None,
                     debug=False,
                     **kwargs):
+    exit_code = 0
     while True:
         try:
             start_time = time.time()
@@ -73,6 +74,8 @@ def trainerThread (s2c, c2s, e,
                     model.create_backup()             
 
             def send_preview():
+                if no_preview:
+                    return
                 if not debug:
                     previews = model.get_previews()
                     c2s.put ( {'op':'show', 'previews': previews, 'iter':model.get_iter(), 'loss_history': model.get_loss_history().copy() } )
@@ -81,19 +84,28 @@ def trainerThread (s2c, c2s, e,
                     c2s.put ( {'op':'show', 'previews': previews} )
                 e.set() #Set the GUI Thread as Ready
 
-            if model.get_target_iter() != 0:
-                if is_reached_goal:
-                    io.log_info('Model already trained to target iteration. You can use preview.')
-                else:
-                    io.log_info('Starting. Target iteration: %d. Press "Enter" to stop training and save model.' % ( model.get_target_iter()  ) )
+            if no_preview:
+                e.set()
+            target = model.get_target_iter()
+            if is_reached_goal:
+                io.log_info(f'Model already trained to target iteration ({model.get_iter()}/{target}).')
+                io.log_info('To resume, raise Target iteration or set it to 0 for unlimited training.')
+                if not no_preview:
+                    io.log_info('You can use preview now.')
             else:
-                io.log_info('Starting. Press "Enter" to stop training and save model.')
+                stop_key = 'Ctrl+C' if no_preview else '"Enter"'
+                goal = f' Target iteration: {target}.' if target else ''
+                io.log_info(f'Starting.{goal} Press {stop_key} to stop training and save model.')
 
             last_save_time = time.time()
 
             execute_programs = [ [x[0], x[1], time.time() ] for x in execute_programs ]
 
             for i in itertools.count(0,1):
+                if is_reached_goal:
+                    if no_preview:
+                        break
+                    time.sleep(0.05)
                 if not debug:
                     cur_time = time.time()
 
@@ -155,14 +167,14 @@ def trainerThread (s2c, c2s, e,
                             else:
                                 io.log_info (loss_string, end='\r')
 
-                        if model.get_iter() == 1:
-                            model_save()
-
                         if model.get_target_iter() != 0 and model.is_reached_iter_goal():
                             io.log_info ('Reached target iteration.')
                             model_save()
                             is_reached_goal = True
-                            io.log_info ('You can use preview now.')
+                            if not no_preview:
+                                io.log_info('You can use preview now.')
+                        elif model.get_iter() == 1:
+                            model_save()
                 
                 need_save = False
                 while time.time() - last_save_time >= save_interval_min*60:
@@ -173,7 +185,7 @@ def trainerThread (s2c, c2s, e,
                     model_save()
                     send_preview()
 
-                if i==0:
+                if i == 0 and not no_preview:
                     if is_reached_goal:
                         model.pass_one_iter()
                     send_preview()
@@ -204,11 +216,16 @@ def trainerThread (s2c, c2s, e,
 
             model.finalize()
 
-        except Exception as e:
-            print ('Error: %s' % (str(e)))
+        except models.PretrainingDataError as exc:
+            exit_code = 1
+            io.log_err('Pretraining data error: %s' % (str(exc)))
+        except Exception as exc:
+            exit_code = 1
+            print ('Error: %s' % (str(exc)))
             traceback.print_exc()
         break
-    c2s.put ( {'op':'close'} )
+    e.set()
+    c2s.put ( {'op':'close', 'exit_code':exit_code} )
 
 
 
@@ -225,6 +242,7 @@ def main(**kwargs):
     thread.start()
 
     e.wait() #Wait for inital load to occur.
+    exit_code = 0
 
     if no_preview:
         while True:
@@ -232,6 +250,7 @@ def main(**kwargs):
                 input = c2s.get()
                 op = input.get('op','')
                 if op == 'close':
+                    exit_code = input.get('exit_code', 0)
                     break
             try:
                 io.process_messages(0.1)
@@ -282,6 +301,7 @@ def main(**kwargs):
                         selected_preview = selected_preview % len(previews)
                         update_preview = True
                 elif op == 'close':
+                    exit_code = input.get('exit_code', 0)
                     break
 
             if update_preview:
@@ -291,21 +311,20 @@ def main(**kwargs):
                 selected_preview_rgb = previews[selected_preview][1]
                 (h,w,c) = selected_preview_rgb.shape
 
-                # HEAD
+                history_range = (f"Last {show_last_history_iters_count // 1000}k"
+                                 if show_last_history_iters_count else "Full history")
                 head_lines = [
-                    '[s]:save [b]:backup [enter]:exit',
-                    '[p]:update [space]:next preview [l]:change history range',
-                    'Preview: "%s" [%d/%d]' % (selected_preview_name,selected_preview+1, len(previews) )
-                    ]
-                head_line_height = 15
-                head_height = len(head_lines) * head_line_height
-                head = np.ones ( (head_height,w,c) ) * 0.1
-
-                for i in range(0, len(head_lines)):
-                    t = i*head_line_height
-                    b = (i+1)*head_line_height
-                    head[t:b, 0:w] += imagelib.get_text_image (  (head_line_height,w,c) , head_lines[i], color=[0.8]*c )
-
+                    f"[{selected_preview + 1}/{len(previews)}]  {selected_preview_name}    {history_range}",
+                    "[Space]  Next    [P]  Refresh    [L]  Range",
+                    "[S]  Save    [B]  Backup    [Enter]  Exit",
+                ]
+                head_line_height = 19
+                head = np.full((len(head_lines) * head_line_height, w, c), 0.1)
+                for i, line in enumerate(head_lines):
+                    top = i * head_line_height
+                    color = (0.9, 0.75, 0.3) if i == 0 else (0.8, 0.8, 0.8)
+                    head[top:top + head_line_height] += imagelib.get_text_image(
+                        (head_line_height, w, c), line, color=color)
                 final = head
 
                 if loss_history is not None:
@@ -358,3 +377,6 @@ def main(**kwargs):
                 s2c.put ( {'op': 'close'} )
 
         io.destroy_all_windows()
+
+    thread.join()
+    return exit_code

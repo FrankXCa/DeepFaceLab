@@ -1,8 +1,8 @@
 import multiprocessing
-import shutil
+import traceback
 
 import cv2
-from core import pathex
+from mainscripts.Util import process_faceset_folder
 from core.cv2ex import *
 from core.interact import interact as io
 from core.joblib import Subprocessor
@@ -179,31 +179,5 @@ def process_folder ( dirpath):
                      'head' : FaceType.HEAD}[face_type]
                      
 
-    output_dirpath = dirpath.parent / (dirpath.name + '_resized')
-    output_dirpath.mkdir (exist_ok=True, parents=True)
-
-    dirpath_parts = '/'.join( dirpath.parts[-2:])
-    output_dirpath_parts = '/'.join( output_dirpath.parts[-2:] )
-    io.log_info (f"Resizing faceset in {dirpath_parts}")
-    io.log_info ( f"Processing to {output_dirpath_parts}")
-
-    output_images_paths = pathex.get_image_paths(output_dirpath)
-    if len(output_images_paths) > 0:
-        for filename in output_images_paths:
-            Path(filename).unlink()
-
-    image_paths = [Path(x) for x in pathex.get_image_paths( dirpath )]
-    result = FacesetResizerSubprocessor ( image_paths, output_dirpath, image_size, face_type).run()
-
-    is_merge = io.input_bool (f"\r\nMerge {output_dirpath_parts} to {dirpath_parts} ?", True)
-    if is_merge:
-        io.log_info (f"Copying processed files to {dirpath_parts}")
-
-        for (filepath, output_filepath) in result:
-            try:
-                shutil.copy (output_filepath, filepath)
-            except:
-                pass
-
-        io.log_info (f"Removing {output_dirpath_parts}")
-        shutil.rmtree(output_dirpath)
+    return process_faceset_folder(dirpath, "_resized", FacesetResizerSubprocessor,
+                                  image_size=image_size, face_type=face_type)

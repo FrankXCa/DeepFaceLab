@@ -1,38 +1,25 @@
-import localization
+import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
 
-pil_fonts = {}
-def _get_pil_font (font, size):
-    global pil_fonts
-    try:
-        font_str_id = '%s_%d' % (font, size)
-        if font_str_id not in pil_fonts.keys():
-            pil_fonts[font_str_id] = ImageFont.truetype(font + ".ttf", size=size, encoding="unic")
-        pil_font = pil_fonts[font_str_id]
-        return pil_font
-    except:
-        return ImageFont.load_default()
 
-def get_text_image( shape, text, color=(1,1,1), border=0.2, font=None):
-    h,w,c = shape
-    try:
-        pil_font = _get_pil_font( localization.get_default_ttf_font_name() , h-2)
+def get_text_image(shape, text, color=(1, 1, 1), border=0.2, font=None):
+    """Render the ASCII overlay labels without depending on installed fonts."""
+    h, w, c = shape
+    canvas = np.zeros((h, w, 3), dtype=np.uint8)
+    if text and h > 2 and w > 4:
+        face = cv2.FONT_HERSHEY_SIMPLEX
+        (width, height), baseline = cv2.getTextSize(text, face, 1, 1)
+        scale = min((w - 4) / width, (h - 2) / (height + baseline))
+        (_, height), baseline = cv2.getTextSize(text, face, scale, 1)
+        origin = (2, (h + height - baseline) // 2)
+        ink = tuple(int(channel * 255) for channel in color[:3])
+        cv2.putText(canvas, text, origin, face, scale, ink, 1, cv2.LINE_AA)
 
-        canvas = Image.new('RGB', (w,h) , (0,0,0) )
-        draw = ImageDraw.Draw(canvas)
-        offset = ( 0, 0)
-        draw.text(offset, text, font=pil_font, fill=tuple((np.array(color)*255).astype(np.int)) )
+    result = canvas / 255
+    if c > 3:
+        return np.concatenate((result, np.ones((h, w, c - 3))), axis=-1)
+    return result[..., :c]
 
-        result = np.asarray(canvas) / 255
-
-        if c > 3:
-            result = np.concatenate ( (result, np.ones ((h,w,c-3)) ), axis=-1 )
-        elif c < 3:
-            result = result[...,0:c]
-        return result
-    except:
-        return np.zeros ( (h,w,c) )
 
 def draw_text( image, rect, text, color=(1,1,1), border=0.2, font=None):
     h,w,c = image.shape
@@ -59,6 +46,6 @@ def draw_text_lines (image, rect, text_lines, color=(1,1,1), border=0.2, font=No
         draw_text (image, (l, i*h_per_line, r, (i+1)*h_per_line), text_lines[i], color, border, font)
 
 def get_draw_text_lines ( image, rect, text_lines, color=(1,1,1), border=0.2, font=None):
-    image = np.zeros ( image.shape, dtype=np.float )
+    image = np.zeros(image.shape, dtype=float)
     draw_text_lines ( image, rect, text_lines, color, border, font)
     return image
