@@ -174,6 +174,9 @@ def _frame_source(images, stage, **options):
             except OSError:
                 shutil.copyfile(image, target)
         return ffmpeg.input(str(inputs / '%06d.tif'), **options), ()
+    # Short JPEG sequences may end before FFmpeg can identify the pipe format.
+    if images and images[0].suffix.lower() in ('.jpg', '.jpeg'):
+        options['vcodec'] = 'mjpeg'
     return ffmpeg.input('pipe:', format='image2pipe', **options), images
 
 
@@ -251,6 +254,14 @@ def video_from_sequence( input_dir, output_file, reference_file=None, ext=None, 
     if ext is None:
         ext = io.input_str ("Input image format (extension)", "png")
 
+    suffix = '.' + ext.strip().lower().removeprefix('.')
+    # Keep the string sort order from pathex even on case-insensitive filesystems.
+    images = map(Path, pathex.get_image_paths(input_path))
+    input_image_paths = [p for p in images if p.suffix.lower() == suffix and p.is_file()]
+    if not input_image_paths:
+        io.log_err(f'No {suffix} images in "{input_path}".')
+        return 1
+
     if lossless is None:
         lossless = io.input_bool ("Use lossless codec", False)
 
@@ -303,8 +314,6 @@ def video_from_sequence( input_dir, output_file, reference_file=None, ext=None, 
 
     if not lossless and bitrate is None:
         bitrate = max (1, io.input_int ("Bitrate of output file in MB/s", 16) )
-
-    input_image_paths = [Path(p) for p in pathex.get_image_paths(input_path)]
 
     output_kwargs = {}
 
