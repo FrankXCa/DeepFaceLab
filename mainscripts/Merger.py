@@ -1,4 +1,4 @@
-﻿import math
+import math
 import multiprocessing
 import traceback
 from pathlib import Path
@@ -21,6 +21,27 @@ MERGER_STATUS_SUCCESS = 0
 MERGER_STATUS_FAILURE = 1
 MERGER_STATUS_PAUSED = 2
 MERGER_STATUS_INTERRUPTED = 130
+
+
+class _MergerXSeg:
+    """Run XSeg on HWC crops without changing the next predictor call."""
+
+    def __init__(self, **kwargs):
+        self.options = kwargs
+        self.net = None
+
+    def extract(self, image):
+        # The merger host serves both callbacks serially. XSeg initialization
+        # and inference use NHWC even when the predictor runs in NCHW.
+        layout = nn.data_format
+        try:
+            if self.net is None:
+                self.net = XSegNet(data_format='NHWC', **self.options)
+            else:
+                nn.set_data_format('NHWC')
+            return self.net.extract(image)
+        finally:
+            nn.set_data_format(layout)
 
 
 class _MergerValidationError(Exception):
@@ -115,7 +136,7 @@ def main (model_class_name=None,
 
         device_config = nn.getCurrentDeviceConfig()
         run_on_cpu = len(device_config.devices) == 0
-        xseg_256_extract_func = MPClassFuncOnDemand(XSegNet, 'extract',
+        xseg_256_extract_func = MPClassFuncOnDemand(_MergerXSeg, 'extract',
                                                     name='XSeg',
                                                     resolution=256,
                                                     weights_file_root=saved_models_path,
