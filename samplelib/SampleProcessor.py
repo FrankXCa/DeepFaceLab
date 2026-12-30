@@ -101,7 +101,7 @@ class SampleProcessor(object):
                 warp_rnd_seed_shift = opts.get('warp_rnd_seed_shift', rnd_seed_shift)
                 
                 rnd_state      = np.random.RandomState (sample_rnd_seed+rnd_seed_shift)
-                warp_rnd_state = np.random.RandomState (sample_rnd_seed+warp_rnd_seed_shift)
+                warp_rnd_state = np.random.RandomState(sample_rnd_seed + warp_rnd_seed_shift) if warp else None
                 
                 warp_params = imagelib.gen_warp_params(resolution, 
                                                        sample_process_options.random_flip, 
@@ -111,6 +111,7 @@ class SampleProcessor(object):
                                                        ty_range=sample_process_options.ty_range, 
                                                        rnd_state=rnd_state,
                                                        warp_rnd_state=warp_rnd_state,
+                                                       generate_maps=warp,
                                                        )
                 
                 if sample_type == SPST.FACE_MASK or sample_type == SPST.IMAGE: 
