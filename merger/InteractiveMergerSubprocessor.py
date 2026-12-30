@@ -1287,14 +1287,12 @@ def _encode_image_checked(final_filepath, image):
     return data, _new_png_identity(data, final_filepath.name)
 
 
-def _verify_png_file(filepath, expected):
-    data, byte_identity = _read_bytes_identity(
-        filepath, 'Merger PNG target')
-    actual = {**byte_identity, **_decoded_png_shape(data, filepath.name)}
-    if actual != expected:
+def _verify_png_file(filepath, encoded):
+    # The encoder already decoded these bytes to check the PNG shape. Compare
+    # every read to that same buffer while publishing the pair.
+    if _read_unique_regular_bytes(filepath, 'Merger PNG target') != encoded:
         raise _OutputPublicationError(
             f'Merger PNG identity mismatch for {filepath.name}.')
-    return actual
 
 
 def _copy_file_checked(source, destination, expected_identity):
@@ -1600,7 +1598,7 @@ def _publication_directories(image_filepath, mask_filepath, ownership_spec):
     return image_directory, mask_directory, owner_run_token
 
 
-def _validate_publication_replacement(paths, record, side, prior_sides=()):
+def _validate_publication_replacement(paths, record, encoded, side, prior_sides=()):
     # The caller retains every Merger operation lock, so a cooperative owner
     # cannot transfer during these refreshed filesystem checks.  This narrows
     # mutation-boundary races; it is not an atomic defense against a hostile
@@ -1620,11 +1618,10 @@ def _validate_publication_replacement(paths, record, side, prior_sides=()):
                 'before final replacement.')
 
     for prior_side in prior_sides:
-        _verify_png_file(
-            paths[f'{prior_side}_final'], record['targets'][prior_side]['new'])
+        _verify_png_file(paths[f'{prior_side}_final'], encoded[prior_side])
 
     target = record['targets'][side]
-    _verify_png_file(paths[f'{side}_temp'], target['new'])
+    _verify_png_file(paths[f'{side}_temp'], encoded[side])
     classification = _classify_final(paths[f'{side}_final'], target)
     expected = 'ORIGINAL' if target['original']['exists'] else 'ABSENT'
     if classification != expected:
@@ -1650,6 +1647,7 @@ def _publish_output_pair_unlocked(
     token = uuid.uuid4().hex
     image_data, image_new = _encode_image_checked(image_filepath, image)
     mask_data, mask_new = _encode_image_checked(mask_filepath, mask)
+    encoded = {'image': image_data, 'mask': mask_data}
     if (image_new['channels'] != 3 or mask_new['channels'] != 1 or
             (image_new['height'], image_new['width']) !=
             (mask_new['height'], mask_new['width'])):
@@ -1695,9 +1693,9 @@ def _publish_output_pair_unlocked(
 
     try:
         _write_bytes_checked(paths['image_temp'], image_data, image_new)
-        _verify_png_file(paths['image_temp'], image_new)
+        _verify_png_file(paths['image_temp'], image_data)
         _write_bytes_checked(paths['mask_temp'], mask_data, mask_new)
-        _verify_png_file(paths['mask_temp'], mask_new)
+        _verify_png_file(paths['mask_temp'], mask_data)
 
         if image_original['exists']:
             _copy_file_checked(
@@ -1721,15 +1719,15 @@ def _publish_output_pair_unlocked(
         # Each replacement is atomic for one path only.  The prepared record,
         # verified backups, and attribution-aware recovery protect the logical
         # pair; this is not a two-file atomic operation.
-        _validate_publication_replacement(paths, record, 'image')
+        _validate_publication_replacement(paths, record, encoded, 'image')
         os.replace(paths['image_temp'], image_filepath)
-        _verify_png_file(image_filepath, image_new)
+        _verify_png_file(image_filepath, image_data)
         _validate_publication_replacement(
-            paths, record, 'mask', prior_sides=('image',))
+            paths, record, encoded, 'mask', prior_sides=('image',))
         os.replace(paths['mask_temp'], mask_filepath)
-        _verify_png_file(mask_filepath, mask_new)
-        _verify_png_file(image_filepath, image_new)
-        _verify_png_file(mask_filepath, mask_new)
+        _verify_png_file(mask_filepath, mask_data)
+        _verify_png_file(image_filepath, image_data)
+        _verify_png_file(mask_filepath, mask_data)
 
         record['state'] = 'committed'
         _write_transaction_record(
@@ -1787,7 +1785,11 @@ def _verify_committed_transaction(record, paths):
     for side in ('image', 'mask'):
         final_path = paths[f'{side}_final']
         expected = record['targets'][side]['new']
-        _verify_png_file(final_path, expected)
+        # Recovery has only the saved identity, so verify the PNG shape again.
+        data = _read_unique_regular_bytes(final_path, 'Merger PNG target')
+        if _new_png_identity(data, final_path.name) != expected:
+            raise _OutputPublicationError(
+                f'Merger PNG identity mismatch for {final_path.name}.')
 
 
 def _verify_rolled_back_transaction(record, paths):
