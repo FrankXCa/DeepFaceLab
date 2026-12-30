@@ -323,11 +323,11 @@ Examples: df, liae, df-d, df-ud, liae-ud, ...
         default_gan_dims           = self.options['gan_dims']           = self.load_or_def_option('gan_dims', 16)
 
         if self.is_first_run() or ask_override:
-            self.options['models_opt_on_gpu'] = io.input_bool ("Place models and optimizer on GPU", default_models_opt_on_gpu, help_message="When you train on one GPU, by default model and optimizer weights are placed on GPU to accelerate the process. You can place they on CPU to free up extra VRAM, thus set bigger dimensions.")
+            self.ask_gpu_preference(default_models_opt_on_gpu)
 
             self.options['adabelief'] = io.input_bool ("Use AdaBelief optimizer?", default_adabelief, help_message="Use AdaBelief optimizer. It requires more VRAM, but the accuracy and the generalization of the model is higher.")
 
-            self.options['lr_dropout']  = io.input_str (f"Use learning rate dropout", default_lr_dropout, ['n','y','cpu'], help_message="When the face is trained enough, you can enable this option to get extra sharpness and reduce subpixel shake for less amount of iterations. Enabled it before `disable random warp` and before GAN. \nn - disabled.\ny - enabled\ncpu - enabled on CPU. This allows not to use extra VRAM, sacrificing 20% time of iteration.")
+            self.ask_lr_dropout(default_lr_dropout)
 
             self.options['random_warp'] = io.input_bool ("Enable random warp of samples", default_random_warp, help_message="Random warp is required to generalize facial expressions of both faces. When the face is trained enough, you can disable it to get extra sharpness and reduce subpixel shake for less amount of iterations.")
 
@@ -1648,6 +1648,7 @@ Examples: df, liae, df-d, df-ud, liae-ud, ...
         # take the byte-identical single-device path, so N == 1
         # runs are unchanged.
         if self.is_training:
+            self.show_training_devices(self.src_dst_trainable_weights, self.src_dst_opt)
             self.replica_plan = nn.ReplicaPlan.from_device_config(device_config)
             if self.replica_plan.is_multi:
                 # §10.1.1: the multi-device precision resolution

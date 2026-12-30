@@ -32,6 +32,20 @@ labels exist. You can draw labels without pretrained weights using a GUI
 runtime. For full head coverage in SAEHD or AMP, prepare XSeg masks for
 both sets of faces.
 
+## Where SAEHD and AMP use memory
+
+Choose the training device when you start the model. Under **Running On**,
+the training summary shows where the primary weights, optimizer state and
+learning rate dropout masks live. For example, `cuda:0` means the first
+CUDA device. A mask value of `off` means dropout is disabled.
+
+- **GPU placement preference** (`models_opt_on_gpu`) is saved for older
+  checkpoints. Choosing `n` leaves the weights and optimizer on the selected
+  device. To reduce GPU memory use, try a smaller batch size.
+- **Learning rate dropout** (`lr_dropout`) accepts `n` for off and `y` for on.
+  The legacy value `cpu` works like `y`. Both generate masks on the device
+  holding the weights. SAEHD disables dropout during pretraining.
+
 ## Reuse a checkpoint
 
 A **checkpoint** contains the files needed to keep training. A **DFM**

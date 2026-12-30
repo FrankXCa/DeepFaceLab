@@ -200,6 +200,7 @@ class ModelBase(object):
         self.iter = 0
         self.options = {}
         self.options_show_override = {}
+        self.training_devices = {}
         self.loss_history = []
         self.sample_for_preview = None
         self.choosed_gpu_indexes = None
@@ -350,6 +351,33 @@ class ModelBase(object):
 
     def ask_override(self):
         return self.is_training and self.iter != 0 and io.input_in_time ("Press enter in 2 seconds to override model settings.", 5 if io.is_colab() else 2 )
+
+    def ask_gpu_preference(self, default):
+        self.options['models_opt_on_gpu'] = io.input_bool(
+            "GPU placement preference (legacy only)", default,
+            help_message="PyTorch keeps model weights and optimizer state on the selected "
+                         "training device. This preference is saved for compatibility. "
+                         "Choosing n does not move weights to the CPU or reduce VRAM use.")
+
+    def ask_lr_dropout(self, default):
+        self.options['lr_dropout'] = io.input_str(
+            "Use learning rate dropout (cpu = y)", default, ['n', 'y', 'cpu'],
+            help_message="n disables learning rate dropout. y enables it. The legacy cpu "
+                         "value works like y. Masks are generated on the same device as "
+                         "the weights. SAEHD disables dropout during pretraining.")
+
+    def show_training_devices(self, weights, optimizer):
+        # Keep display labels out of persisted options, including default options.
+        self.options_show_override['models_opt_on_gpu'] = f"{self.options['models_opt_on_gpu']} (legacy)"
+        if self.options['lr_dropout'] == 'cpu' and optimizer.lr_dropout != 1.0:
+            self.options_show_override['lr_dropout'] = 'cpu (same as y)'
+
+        primary = ', '.join(sorted({str(w.device) for w in weights}))
+        self.training_devices = {
+            'Primary weights': primary,
+            'Optimizer state': ', '.join(sorted({str(w.device) for w in optimizer.get_weights()})),
+            'LR dropout masks': primary if optimizer.lr_dropout != 1.0 else 'off',
+        }
 
     def ask_autobackup_hour(self, default_value=0):
         default_autobackup_hour = self.options['autobackup_hour'] = self.load_or_def_option('autobackup_hour', default_value)
@@ -843,6 +871,9 @@ class ModelBase(object):
         width_value = max([len(str(x)) for x in visible_options.values()] + [len(str(self.get_iter())), len(self.get_model_name())]) + 1 # Single space buffer to right edge
         if len(self.device_config.devices) != 0: #Check length of GPU names
             width_value = max([len(device.name)+1 for device in self.device_config.devices] + [width_value])
+        for name, value in self.training_devices.items():
+            width_name = max(width_name, len(name) + 1)
+            width_value = max(width_value, len(value) + 1)
         width_total = width_name + width_value + 2 #Plus 2 for ": "
 
         summary_text = []
@@ -869,6 +900,8 @@ class ModelBase(object):
                 summary_text += [f'=={"Name": >{width_name}}: {device.name: <{width_value}}=='] # GPU name
                 vram_str = f'{device.total_mem_gb:.2f}GB' # GPU VRAM - Formated as #.## (or ##.##)
                 summary_text += [f'=={"VRAM": >{width_name}}: {vram_str: <{width_value}}==']
+        for name, value in self.training_devices.items():
+            summary_text += [f'=={name: >{width_name}}: {value: <{width_value}}==']
         summary_text += [f'=={" "*width_total}==']
         summary_text += [f'=={"="*width_total}==']
         summary_text = "\n".join (summary_text)
