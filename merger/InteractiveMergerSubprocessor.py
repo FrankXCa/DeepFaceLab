@@ -1049,9 +1049,20 @@ def _same_frame_inputs(current, saved):
         left, right = left or (), right or ()
         return len(left) == len(right) and all(same_info(x, y) for x, y in zip(left, right))
 
-    return (same_info(current.frame_info, saved.frame_info)
+    if not (same_info(current.frame_info, saved.frame_info)
             and same_neighbors(current.prev_temporal_frame_infos, saved.prev_temporal_frame_infos)
-            and same_neighbors(current.next_temporal_frame_infos, saved.next_temporal_frame_infos))
+            and same_neighbors(current.next_temporal_frame_infos, saved.next_temporal_frame_infos)):
+        return False
+
+    # Older sessions can restore settings, but cannot establish which pixels were used.
+    digest = getattr(saved, 'source_digest', None)
+    if not isinstance(digest, bytes):
+        return False
+    try:
+        with open(current.frame_info.filepath, 'rb') as source:
+            return hashlib.file_digest(source, 'sha256').digest() == digest
+    except OSError:
+        return False
 
 
 def _saved_session_indexes_are_consistent(frames, pending, completed):
@@ -1878,6 +1889,7 @@ class InteractiveMergerSubprocessor(Subprocessor):
             self.is_shown = False
             self.image = None
             self.output_pair_identity = None
+            self.source_digest = None
 
     class ProcessingFrame(object):
         def __init__(self, idx=None,
@@ -1887,7 +1899,10 @@ class InteractiveMergerSubprocessor(Subprocessor):
                            next_temporal_frame_infos=None,
                            output_filepath=None,
                            output_mask_filepath=None,
-                           need_return_image = False):
+                           need_return_image=False,
+                           track_source=False):
+            self.track_source = track_source
+            self.source_digest = None
             self.idx = idx
             self.cfg = cfg
             self.prev_temporal_frame_infos = prev_temporal_frame_infos
@@ -1900,6 +1915,12 @@ class InteractiveMergerSubprocessor(Subprocessor):
             self.need_return_image = need_return_image
             if self.need_return_image:
                 self.image = None
+
+        def read_source(self, filepath):
+            # Hash the exact bytes passed to the decoder, without reopening the frame.
+            data = Path(filepath).read_bytes()
+            self.source_digest = hashlib.sha256(data).digest()
+            return data
 
     class Cli(Subprocessor.Cli):
 
@@ -1934,16 +1955,20 @@ class InteractiveMergerSubprocessor(Subprocessor):
 
             frame_info = pf.frame_info
             filepath = frame_info.filepath
+            loader = pf.read_source if pf.track_source else None
 
             if len(frame_info.landmarks_list) == 0:
                 
-                if cfg.mode == 'raw-predict':        
+                if cfg.mode == 'raw-predict':
+                    # Raw prediction skips decoding, but the session still tracks this frame.
+                    if loader is not None:
+                        loader(filepath)
                     h,w,c = self.predictor_input_shape
                     img_bgr = np.zeros( (h,w,3), dtype=np.uint8)
                     img_mask = np.zeros( (h,w,1), dtype=np.uint8)               
                 else:                
                     self.log_info (f'no faces found for {filepath.name}, copying without faces')
-                    img_bgr = imagelib.normalize_channels(cv2_imread(filepath), 3)
+                    img_bgr = imagelib.normalize_channels(cv2_imread(filepath, loader_func=loader), 3)
                     h,w,c = img_bgr.shape
                     img_mask = np.zeros( (h,w,1), dtype=img_bgr.dtype)
                     
@@ -1962,7 +1987,8 @@ class InteractiveMergerSubprocessor(Subprocessor):
                                                  face_enhancer_func=self.face_enhancer_func,
                                                  xseg_256_extract_func=self.xseg_256_extract_func,
                                                  cfg=cfg,
-                                                 frame_info=frame_info)
+                                                 frame_info=frame_info,
+                                                 loader_func=loader)
                     except Exception as e:
                         e_str = traceback.format_exc()
                         if 'MemoryError' in e_str:
@@ -2070,6 +2096,7 @@ class InteractiveMergerSubprocessor(Subprocessor):
         self.frames_idxs = list(range(len(frames)))
         self.frames_done_idxs = []
         preferred_current_idx = 0
+        reuse_outputs = False
         saved = session_data.get('frames') if isinstance(session_data, dict) else None
         resume = (isinstance(saved, (list, tuple)) and len(saved) == len(frames)
                   and all(frame.frame_info.filepath == old.frame_info.filepath
@@ -2091,25 +2118,25 @@ class InteractiveMergerSubprocessor(Subprocessor):
             for frame, old in zip(frames, saved):
                 if old.cfg is not None:
                     frame.cfg = old.cfg.__class__(**old.cfg.get_config())
-                if reuse_outputs and old.is_done and _same_frame_inputs(frame, old):
-                    frame.is_done = True
-                    frame.output_pair_identity = getattr(old, 'output_pair_identity', None)
 
         if frames[0].cfg is None:
             frames[0].cfg = self.merger_config.copy()
 
-        for i in range( len(self.frames) ):
-            frame = self.frames[i]
+        for i, frame in enumerate(self.frames):
             frame.idx = i
             frame.output_filepath      = self.output_path      / ( frame.frame_info.filepath.stem + '.png' )
             frame.output_mask_filepath = self.output_mask_path / ( frame.frame_info.filepath.stem + '.png' )
 
-            if not frame.output_filepath.exists() or \
-               not frame.output_mask_filepath.exists():
-                # if some frame does not exist, recompute and rewind
+            if not frame.output_filepath.exists() or not frame.output_mask_filepath.exists():
                 frame.is_done = False
                 frame.is_shown = False
                 frame.output_pair_identity = None
+            elif reuse_outputs:
+                old = saved[i]
+                if old.is_done and _same_frame_inputs(frame, old):
+                    frame.is_done = True
+                    frame.source_digest = old.source_digest
+                    frame.output_pair_identity = getattr(old, 'output_pair_identity', None)
 
         if resume:
             for frame in self.frames:
@@ -2636,6 +2663,7 @@ class InteractiveMergerSubprocessor(Subprocessor):
                 identity = getattr(pf_result, 'output_pair_identity', None)
                 def accept_completion():
                     frame.output_pair_identity = dict(identity)
+                    frame.source_digest = pf_result.source_digest
                     self._clear_merger_integrity_failure(frame.idx)
                     frame.is_done = True
                     frame.image = pf_result.image
@@ -2670,7 +2698,8 @@ class InteractiveMergerSubprocessor(Subprocessor):
                                                            next_temporal_frame_infos=frame.next_temporal_frame_infos,
                                                            output_filepath=frame.output_filepath,
                                                            output_mask_filepath=frame.output_mask_filepath,
-                                                           need_return_image=True )
+                                                           need_return_image=True,
+                                                           track_source=self.is_interactive)
 
         return None
 

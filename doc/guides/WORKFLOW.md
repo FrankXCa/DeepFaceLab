@@ -142,9 +142,12 @@ The merger uses the metadata in those faces to locate each replacement.
 - For a first pass, answer **n** to **Use interactive merger?**. Choose
   the merge settings and worker count in the console. Start with one
   worker if memory is limited. Leave super-resolution off for a basic merge.
-- For interactive adjustment, answer **y**. If you changed the frames or
-  corrected alignments since the last merge, answer **n** to **Use saved
-  session?** to start with the current inputs. Press **Tab** to switch
+- For interactive adjustment, answer **y**. At **Use saved session?**,
+  choose **y** to keep per-frame settings when the frame paths still match.
+  The merger checks the input files and reprocesses changed frames, even
+  when their names and sizes are unchanged. Older sessions without input
+  checksums need one pass to refresh their results. Choose **n** to start
+  with fresh settings. Press **Tab** to switch
   between help and the frame view. In the frame view, use **,** and **.**
   to step backward and forward. **Shift + .** processes remaining frames.
   Wait for processing to finish before leaving with **Esc**.

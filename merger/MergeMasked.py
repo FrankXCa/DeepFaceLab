@@ -320,8 +320,9 @@ def MergeMasked (predictor_func,
                  face_enhancer_func,
                  xseg_256_extract_func,
                  cfg,
-                 frame_info):
-    img_bgr_uint8 = cv2_imread(frame_info.filepath)
+                 frame_info,
+                 loader_func=None):
+    img_bgr_uint8 = cv2_imread(frame_info.filepath, loader_func=loader_func)
     img_bgr_uint8 = imagelib.normalize_channels (img_bgr_uint8, 3)
     img_bgr = img_bgr_uint8.astype(np.float32) / 255.0
 
