@@ -2,6 +2,7 @@ import shutil
 import subprocess
 import sys
 from fractions import Fraction
+from itertools import zip_longest
 from uuid import uuid4
 import ffmpeg
 from pathlib import Path
@@ -19,7 +20,7 @@ def _clean_output_stage(stage, published=False):
     try:
         backup = stage / 'previous'
         if not published and backup.is_dir() and any(backup.iterdir()):
-            print(f'Original frames retained for recovery in "{backup}".', file=sys.stderr)
+            print(f'Original files retained for recovery in "{backup}".', file=sys.stderr)
             return
         shutil.rmtree(stage)
     except OSError as error:
@@ -34,13 +35,13 @@ def _move_to_vacant(source, destination):
 
 def _publish_frames(frames, output_path, stage, extension):
     originals = pathex.get_image_paths(output_path, [extension], return_Path_class=True)
-    _replace_frames(((frame, output_path / frame.name) for frame in frames), originals, stage)
+    _replace_outputs(((frame, output_path / frame.name) for frame in frames), originals, stage)
 
 
-def _replace_frames(replacements, originals, stage):
+def _replace_outputs(replacements, originals, stage):
     for original in originals:
         if original.is_symlink() or not original.is_file():
-            raise OSError(f'Cannot replace a non-regular frame path: "{original}"')
+            raise OSError(f'Cannot replace a non-regular output path: "{original}"')
 
     backup = stage / 'previous'
     backup.mkdir()
@@ -54,9 +55,9 @@ def _replace_frames(replacements, originals, stage):
         for frame, destination in replacements:
             _move_to_vacant(frame, destination)
             published.append((destination, frame))
-    except OSError:
+    except (OSError, KeyboardInterrupt):
         for source, destination in reversed(moved_originals + published):
-            # Retreat published frames before restoring their original names.
+            # Move new files aside before restoring the originals.
             try:
                 _move_to_vacant(source, destination)
             except OSError as error:
@@ -165,8 +166,7 @@ def cut_video(input_file, from_time=None, to_time=None, audio_track_id=None, bit
 def _frame_source(images, stage, **options):
     # image2pipe cannot separate concatenated TIFFs. Give image2 numbered files.
     if images and all(path.suffix.lower() in ('.tif', '.tiff') for path in images):
-        inputs = stage / 'inputs'
-        inputs.mkdir()
+        inputs = _make_output_stage(stage)
         for i, image in enumerate(images, 1):
             target = inputs / f'{i:06d}.tif'
             try:
@@ -227,7 +227,7 @@ def denoise_image_sequence(input_dir, ext=None, factor=None):
             for i, frame in enumerate(frames, 1)
         ):
             raise OSError("FFmpeg did not produce one frame per input image.")
-        _replace_frames(zip(frames, images), images, stage)
+        _replace_outputs(zip(frames, images), images, stage)
         published = True
         return 0
     except OSError as error:
@@ -238,42 +238,115 @@ def denoise_image_sequence(input_dir, ext=None, factor=None):
             _clean_output_stage(stage, published)
 
 
-def video_from_sequence( input_dir, output_file, reference_file=None, ext=None, fps=None, bitrate=None, include_audio=False, lossless=None ):
-    input_path = Path(input_dir)
+def _sequence_images(directory, suffix):
+    # Preserve the string order from pathex even on case-insensitive filesystems.
+    images = map(Path, pathex.get_image_paths(directory))
+    selected = [p for p in images if p.suffix.lower() == suffix and p.is_file()]
+    if not selected:
+        raise ValueError(f'No {suffix} images in "{directory}".')
+    return selected
+
+
+def _check_frame_pairs(images, masks):
+    seen = set()
+    for index, (image, mask) in enumerate(zip_longest(images, masks), 1):
+        if image is None or mask is None or image.stem != mask.stem:
+            result_name = image.name if image else '(missing)'
+            mask_name = mask.name if mask else '(missing)'
+            raise ValueError(f'Frame {index} mismatch: result "{result_name}", mask "{mask_name}".')
+        key = image.stem.casefold()
+        if key in seen:
+            raise ValueError(f'Duplicate frame name at position {index}: "{image.stem}".')
+        seen.add(key)
+
+
+def _encode_video(images, target, fps, *, lossless, bitrate=None, audio=None, paired=False):
+    source, piped = _frame_source(images, target.parent, r=fps)
+    inputs = [source]
+    options = {'c:v': 'libx264', 'pix_fmt': 'yuv420p'}
+    if lossless:
+        options['crf'] = '0'
+    else:
+        options['b:v'] = f'{bitrate}M'
+
+    paired_avi = paired and target.suffix.lower() == '.avi'
+    if paired_avi:
+        # AVI cannot signal the display delay of reordered H.264 frames.
+        options['bf'] = 0
+    if audio is not None:
+        inputs.append(audio)
+        if paired_avi:
+            # Avoid AAC priming shifting audio or inserting an extra video tick.
+            options.update({'c:a': 'pcm_s16le', 'ar': '48000'})
+        else:
+            options.update({'c:a': 'aac', 'b:a': '192k', 'ar': '48000', 'strict': 'experimental'})
+            if paired:
+                # FFmpeg 9.1's default AAC search can stall on sparse mono audio.
+                options['aac_coder'] = 'twoloop'
+
+    _encode_frames(ffmpeg.output(*inputs, str(target), **options), piped)
+    if not target.is_file() or target.stat().st_size == 0:
+        raise OSError(f'FFmpeg did not produce a nonempty video for "{target.name}".')
+
+
+def _frame_rate(stream):
+    # The base rate can be a multiple of the playback rate.
+    for key in ('avg_frame_rate', 'r_frame_rate'):
+        rate = stream.get(key)
+        try:
+            if Fraction(rate) > 0:
+                return rate
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+    return None
+
+
+def _video_timing(path, expected_frames):
+    # An empty frame in an image pipe can be skipped even on a successful exit.
+    streams = ffmpeg.probe(str(path), select_streams='v:0').get('streams', [])
+    count = streams[0].get('nb_frames') if streams else None
+    if count != str(expected_frames):
+        raise OSError(f'Expected {expected_frames} frames in "{path.name}", found {count or "unknown"}.')
+    rate = _frame_rate(streams[0])
+    if rate is None:
+        raise OSError(f'Cannot verify the frame rate of "{path.name}".')
+    return Fraction(rate), streams[0].get('start_time')
+
+
+def video_from_sequence(input_dir, output_file, reference_file=None, ext=None, fps=None,
+                        bitrate=None, include_audio=False, lossless=None, mask_dir=None):
     output_file_path = Path(output_file)
     reference_file_path = Path(reference_file) if reference_file is not None else None
 
-    if not input_path.is_dir():
-        io.log_err("input_dir not found.")
-        return 1
+    for directory in (input_dir, mask_dir):
+        if directory is not None and not Path(directory).is_dir():
+            io.log_err(f'Image directory not found: "{directory}"')
+            return 1
 
     if output_file_path.is_dir():
         io.log_err(f'Output video path is a directory: "{output_file_path}"')
         return 1
 
     if ext is None:
-        ext = io.input_str ("Input image format (extension)", "png")
+        ext = io.input_str("Input image format (extension)", "png")
 
     suffix = '.' + ext.strip().lower().removeprefix('.')
-    # Keep the string sort order from pathex even on case-insensitive filesystems.
-    images = map(Path, pathex.get_image_paths(input_path))
-    input_image_paths = [p for p in images if p.suffix.lower() == suffix and p.is_file()]
-    if not input_image_paths:
-        io.log_err(f'No {suffix} images in "{input_path}".')
+    try:
+        images = _sequence_images(input_dir, suffix)
+        if mask_dir is not None:
+            masks = _sequence_images(mask_dir, suffix)
+            _check_frame_pairs(images, masks)
+    except (OSError, ValueError) as error:
+        io.log_err(str(error))
         return 1
 
     if lossless is None:
-        lossless = io.input_bool ("Use lossless codec", False)
+        lossless = io.input_bool("Use lossless codec", False)
 
-    video_id = None
-    audio_id = None
-    ref_in_a = None
+    audio = None
     if reference_file_path is not None:
         if reference_file_path.suffix == '.*':
-            reference_file_path = pathex.get_first_file_by_stem (reference_file_path.parent, reference_file_path.stem)
-        else:
-            if not reference_file_path.exists():
-                reference_file_path = None
+            reference_file_path = pathex.get_first_file_by_stem(reference_file_path.parent, reference_file_path.stem)
 
         if reference_file_path is None or not reference_file_path.is_file():
             io.log_err("reference_file not found.")
@@ -289,71 +362,47 @@ def video_from_sequence( input_dir, output_file, reference_file=None, ext=None, 
             print(f'Could not run FFprobe for "{reference_file_path}": {error}', file=sys.stderr)
             return 1
 
-        #getting first video and audio streams id with fps
-        for stream in probe['streams']:
-            if video_id is None and stream['codec_type'] == 'video':
-                video_id = stream['index']
-                # FFmpeg's base rate can be a multiple of the playback rate.
-                average = stream.get('avg_frame_rate')
-                try:
-                    use_average = Fraction(average) > 0
-                except (TypeError, ValueError, ZeroDivisionError):
-                    use_average = False
-                fps = average if use_average else stream['r_frame_rate']
-
-            if audio_id is None and stream['codec_type'] == 'audio':
-                audio_id = stream['index']
-
-        if audio_id is not None:
-            #has audio track
-            ref_in_a = ffmpeg.input (str(reference_file_path))[str(audio_id)]
+        streams = probe.get('streams', [])
+        reference = next((s for s in streams if s.get('codec_type') == 'video'), None)
+        if reference is not None:
+            fps = _frame_rate(reference)
+        if mask_dir is not None and (reference is None or fps is None):
+            io.log_err("No video frame rate found in the reference file.")
+            return 1
+        if include_audio:
+            track = next((s for s in streams if s.get('codec_type') == 'audio'), None)
+            if track is not None:
+                audio = ffmpeg.input(str(reference_file_path))[str(track['index'])]
 
     if fps is None:
-        #if fps not specified and not overwritten by reference-file
-        fps = max (1, io.input_int ("Enter FPS", 25) )
+        fps = max(1, io.input_int("Enter FPS", 25))
 
     if not lossless and bitrate is None:
-        bitrate = max (1, io.input_int ("Bitrate of output file in MB/s", 16) )
-
-    output_kwargs = {}
-
-    if lossless:
-        output_kwargs.update ({"c:v": "libx264",
-                               "crf": "0",
-                               "pix_fmt": "yuv420p",
-                              })
-    else:
-        output_kwargs.update ({"c:v": "libx264",
-                               "b:v": "%dM" %(bitrate),
-                               "pix_fmt": "yuv420p",
-                              })
-
-    if include_audio and ref_in_a is not None:
-        output_kwargs.update ({"c:a": "aac",
-                               "b:a": "192k",
-                               "ar" : "48000",
-                               "strict": "experimental"
-                               })
+        bitrate = max(1, io.input_int("Video bitrate in Mbit/s", 16))
 
     stage = None
+    published = False
     try:
         output_file_path.parent.mkdir(parents=True, exist_ok=True)
         stage = _make_output_stage(output_file_path.parent)
-        staged_video = stage / output_file_path.name
-        source, piped = _frame_source(input_image_paths, stage, r=fps)
-        output_args = [source]
-        if include_audio and ref_in_a is not None:
-            output_args.append(ref_in_a)
-        job = ffmpeg.output(*output_args, str(staged_video), **output_kwargs)
-
-        _encode_frames(job, piped)
-        if not staged_video.is_file() or staged_video.stat().st_size == 0:
-            raise OSError('FFmpeg did not produce a nonempty video.')
-        staged_video.replace(output_file_path)
+        video = stage / output_file_path.name
+        _encode_video(images, video, fps, lossless=lossless, bitrate=bitrate,
+                      audio=audio, paired=mask_dir is not None)
+        if mask_dir is None:
+            video.replace(output_file_path)
+        else:
+            mask = stage / (video.stem + '_mask' + video.suffix)
+            _encode_video(masks, mask, fps, lossless=True, paired=True)
+            if _video_timing(video, len(images)) != _video_timing(mask, len(images)):
+                raise OSError('Result and mask videos have different timing.')
+            outputs = [(video, output_file_path), (mask, output_file_path.with_name(mask.name))]
+            originals = [path for _, path in outputs if path.exists() or path.is_symlink()]
+            _replace_outputs(outputs, originals, stage)
+        published = True
         return 0
-    except OSError as error:
+    except (OSError, ffmpeg.Error) as error:
         io.log_err(f'Could not encode "{output_file_path}": {error}')
         return 1
     finally:
         if stage is not None:
-            _clean_output_stage(stage)
+            _clean_output_stage(stage, published)

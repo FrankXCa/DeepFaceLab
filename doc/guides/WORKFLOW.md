@@ -158,9 +158,12 @@ middle and end before encoding.
 
 ## Create the videos
 
-Keep only the current frame sequence in each merge folder. Move any old
-frames or unrelated images elsewhere before encoding. Choose **8** and
-enter `png` for the merger's output, even if you extracted JPG frames.
+Choose **8** and select a format. The menu uses PNG files from
+`merged` and `merged_mask`. Keep only the current sequence in both
+folders. The filenames must match in order, including capitalization
+before the extension. For example, `00042.png` needs a mask named
+`00042.png`. If a frame is missing, complete the merge before encoding.
+A frame missing from both folders cannot be detected by comparing them.
 
 | Choice | Format | Files under `workspace\` |
 | --- | --- | --- |
@@ -169,9 +172,20 @@ enter `png` for the merger's output, even if you extracted JPG frames.
 | `3` | Lossless MOV | `result.mov` and `result_mask.mov` |
 | `4` | AVI | `result.avi` and `result_mask.avi` |
 
-The result uses destination timing and includes the destination audio when
-available. The mask video is silent. Both MP4 options use the same names,
-so move an earlier result aside if you want to keep both versions.
+Both videos use the same frame rate from the destination video. Only the
+result includes audio when available. MP4 and MOV use AAC. AVI uses
+uncompressed PCM to keep sound aligned, which takes more space. The
+lossless options and all mask videos use H.264 at CRF 0 after conversion
+to YUV 4:2:0. Color conversion can change RGB values.
+
+Both videos are encoded and checked before either previous file is
+replaced. Leave space for both new files. If encoding fails, the old
+files stay in place. The two MP4 options share filenames, so move an
+earlier result aside if you want to keep both versions.
+
+To create a pair from the command line, add `--mask-dir` to
+`videoed video-from-sequence`. The silent mask uses the output name with
+`_mask` before the extension. Omit `--mask-dir` to create just one video.
 
 For use in DeepFaceLive, you can [export a DFM](../MODEL_COMPATIBILITY.md#export-a-dfm)
 directly from a trained SAEHD or AMP model. Merging and encoding are optional

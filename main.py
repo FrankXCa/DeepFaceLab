@@ -330,17 +330,19 @@ if __name__ == "__main__":
             fps=arguments.fps,
             bitrate=arguments.bitrate,
             include_audio=arguments.include_audio,
-            lossless=arguments.lossless)
+            lossless=arguments.lossless,
+            mask_dir=arguments.mask_dir)
 
     p = videoed_parser.add_parser( "video-from-sequence", help="Make video from image sequence.")
-    p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir", help="Input file to be processed. Specify .*-extension to find first file.")
-    p.add_argument('--output-file', required=True, action=fixPathAction, dest="output_file", help="Input file to be processed. Specify .*-extension to find first file.")
+    p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir", help="Directory of input frames.")
+    p.add_argument('--output-file', required=True, action=fixPathAction, dest="output_file", help="Output video file.")
+    p.add_argument('--mask-dir', action=fixPathAction, help="Matching mask frames. Also write a silent video with _mask before the output extension.")
     p.add_argument('--reference-file', action=fixPathAction, dest="reference_file", help="Reference file used to determine proper FPS and transfer audio from it. Specify .*-extension to find first file.")
     p.add_argument('--ext', dest="ext", default='png', help="Image format (extension) of input files.")
     p.add_argument('--fps', type=int, dest="fps", default=None, help="FPS of output file. Overwritten by reference-file.")
     p.add_argument('--bitrate', type=int, dest="bitrate", default=None, help="Bitrate of output file in Megabits.")
     p.add_argument('--include-audio', action="store_true", dest="include_audio", default=False, help="Include audio from reference file.")
-    p.add_argument('--lossless', action="store_true", dest="lossless", default=False, help="PNG codec.")
+    p.add_argument('--lossless', action="store_true", dest="lossless", default=False, help="Encode H.264 at CRF 0 after conversion to YUV 4:2:0.")
 
     p.set_defaults(func=process_videoed_video_from_sequence)
 
