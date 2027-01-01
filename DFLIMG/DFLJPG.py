@@ -165,15 +165,15 @@ class DFLJPG(object):
         except Exception as exc:
             raise Exception(f'cannot save {self.filename}') from exc
 
-    def dump(self):
+    def dump(self, *, preserve_none=False):
         data = b""
 
         dict_data = self.dfl_dict
 
-        # Remove None keys
-        for key in list(dict_data.keys()):
-            if dict_data[key] is None:
-                dict_data.pop(key)
+        if not preserve_none:
+            for key in list(dict_data.keys()):
+                if dict_data[key] is None:
+                    dict_data.pop(key)
 
         for chunk in self.chunks:
             if chunk['name'] == 'APP15':
