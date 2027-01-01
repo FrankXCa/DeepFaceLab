@@ -193,6 +193,34 @@ def _loader_failure_lines(model_path, error):
     return lines
 
 
+def predict_mask(dflimg, image, xseg, face_type):
+    """Predict on the model crop and return scores in the original alignment."""
+    img = image.astype(np.float32) / 255.0
+    w = img.shape[1]
+    res = xseg.get_resolution()
+    source_type = FaceType.fromString(dflimg.get_face_type())
+    mat = None
+    if face_type is not None and face_type != source_type:
+        points = dflimg.get_source_landmarks()
+        model = LandmarksProcessor.get_transform_mat(points, w, face_type)
+        source = LandmarksProcessor.get_transform_mat(points, w, source_type)
+        corners = np.float32([(0, 0), (w, 0), (0, w)])
+        frame = LandmarksProcessor.transform_points(corners, model, True)
+        mat = cv2.getAffineTransform(LandmarksProcessor.transform_points(frame, source), corners)
+        # The original call passed its fourth positional argument as dst.
+        img = cv2.warpAffine(img, mat, (w, w), flags=cv2.INTER_LINEAR)
+    if w != res or mat is not None:
+        img = cv2.resize(img, (res, res), interpolation=cv2.INTER_LANCZOS4)
+    if img.ndim == 2:
+        img = img[..., None]
+    mask = xseg.extract(img)
+    if mat is not None:
+        mask = cv2.resize(mask, (w, w), interpolation=cv2.INTER_LANCZOS4)
+        mask = cv2.warpAffine(mask, mat, (w, w), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LANCZOS4)
+        mask = cv2.resize(mask, (res, res), interpolation=cv2.INTER_LANCZOS4)
+    return mask
+
+
 def apply_xseg(input_path, model_path):
     io.log_info(f'Input directory: {input_path}')
     io.log_info(f'Model directory: {model_path}')
@@ -280,8 +308,6 @@ def apply_xseg(input_path, model_path):
         # normal error policy and are never rewritten into a resource
         # diagnostic.
         _fail_with(_loader_failure_lines(model_path, e))
-    xseg_res = xseg.get_resolution()
-              
     images_paths = pathex.get_image_paths(input_path, return_Path_class=True)
     
     for filepath in io.progress_bar_generator(images_paths, "Processing"):
@@ -290,36 +316,7 @@ def apply_xseg(input_path, model_path):
             io.log_info(f'{filepath} is not a DFLIMG')
             continue
         
-        img = cv2_imread(filepath).astype(np.float32) / 255.0
-        w = img.shape[1]
-        
-        img_face_type = FaceType.fromString( dflimg.get_face_type() )
-        if face_type is not None and img_face_type != face_type:
-            lmrks = dflimg.get_source_landmarks()
-            
-            fmat = LandmarksProcessor.get_transform_mat(lmrks, w, face_type)
-            imat = LandmarksProcessor.get_transform_mat(lmrks, w, img_face_type)
-            
-            g_p = LandmarksProcessor.transform_points (np.float32([(0,0),(w,0),(0,w) ]), fmat, True)
-            g_p2 = LandmarksProcessor.transform_points (g_p, imat)
-            
-            mat = cv2.getAffineTransform( g_p2, np.float32([(0,0),(w,0),(0,w) ]) )
-            
-            img = cv2.warpAffine(img, mat, (w, w), cv2.INTER_LANCZOS4)
-            img = cv2.resize(img, (xseg_res, xseg_res), interpolation=cv2.INTER_LANCZOS4)
-        else:
-            if w != xseg_res:
-                img = cv2.resize( img, (xseg_res,xseg_res), interpolation=cv2.INTER_LANCZOS4 )    
-                    
-        if len(img.shape) == 2:
-            img = img[...,None]            
-    
-        mask = xseg.extract(img)
-        
-        if face_type is not None and img_face_type != face_type:
-            mask = cv2.resize(mask, (w, w), interpolation=cv2.INTER_LANCZOS4)
-            mask = cv2.warpAffine(mask, mat, (w,w), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LANCZOS4)
-            mask = cv2.resize(mask, (xseg_res, xseg_res), interpolation=cv2.INTER_LANCZOS4)
+        mask = predict_mask(dflimg, cv2_imread(filepath), xseg, face_type)
         mask[mask < 0.5]=0
         mask[mask >= 0.5]=1    
         dflimg.set_xseg_mask(mask)
