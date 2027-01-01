@@ -1,0 +1,72 @@
+{
+  "selfie": {
+    "url": "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite",
+    "size": 16371837,
+    "sha256": "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
+  },
+  "ai-edge-litert": {
+    "url": "https://files.pythonhosted.org/packages/43/dc/9e87cd7f47d17db3144d1325057934b557395e82862c0c5400e6513f28f4/ai_edge_litert-2.5.0-cp312-cp312-win_amd64.whl",
+    "size": 19434693,
+    "sha256": "e60b8fbce0cd9b9fa2751500951d14ea0a3f845a4fec8ccaf250ffbc2b66c68c"
+  },
+  "backports.strenum": {
+    "url": "https://files.pythonhosted.org/packages/bd/d0/a70b2e038cdab32ed2dbbf06d292d010fc208508bb187714306a87384c54/backports_strenum-1.2.8-py3-none-any.whl",
+    "size": 7862,
+    "sha256": "fc297cb26971f7d5e15a478a06a78575197f81daea47975771b1aae996dcccf4"
+  },
+  "sam31": {
+    "url": "https://huggingface.co/Comfy-Org/sam3.1/resolve/7bb8374780a725b4353ed31f3a9395c9742b5621/checkpoints/sam3.1_multiplex_fp16.safetensors",
+    "size": 1745546848,
+    "sha256": "9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03"
+  },
+  "license": {
+    "url": "https://raw.githubusercontent.com/facebookresearch/sam3/8a0d491a3db545df8ef4a72893a01dbb5de8a33d/LICENSE",
+    "size": 7353,
+    "sha256": "4dea99bfaa016e21bc860d73f344236bd1e5c4977d1a9a8fd32f822b500ae1be"
+  },
+  "core": {
+    "url": "https://codeload.github.com/Comfy-Org/ComfyUI/zip/0df3a9ad36e5b8edd36cda568a3a2475a9b3f7fd",
+    "size": 14006320,
+    "sha256": "c08ae08b272a784367becef6a1d962884efb40193acc8afa51cde5ce90a6b541"
+  },
+  "psutil": {
+    "url": "https://files.pythonhosted.org/packages/b4/90/e2159492b5426be0c1fef7acba807a03511f97c5f86b3caeda6ad92351a7/psutil-7.2.2-cp37-abi3-win_amd64.whl",
+    "size": 137737,
+    "sha256": "eb7e81434c8d223ec4a219b5fc1c47d0417b12be7ea866e24fb5ad6e84b3d988"
+  },
+  "safetensors": {
+    "url": "https://files.pythonhosted.org/packages/1b/6d/3fba214c1e5e0f69991677ec3bc17023f0421776975e1de0c682dca475e2/safetensors-0.8.0-cp310-abi3-win_amd64.whl",
+    "size": 355540,
+    "sha256": "096ec1a98435df7beb08853bb5aa9081a84f23d0adc67ed1a0a10550f608373f"
+  },
+  "einops": {
+    "url": "https://files.pythonhosted.org/packages/2a/09/f8d8f8f31e4483c10a906437b4ce31bdf3d6d417b73fe33f1a8b59e34228/einops-0.8.2-py3-none-any.whl",
+    "size": 65638,
+    "sha256": "54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193"
+  },
+  "comfy-aimdo": {
+    "url": "https://files.pythonhosted.org/packages/0c/97/271fc9f367758db4c169e7882be840464cc9bbaf7ba97372f06207642d47/comfy_aimdo-0.6.2-cp39-abi3-win_amd64.whl",
+    "size": 284462,
+    "sha256": "912ad7a9a3548ac1dbd7717563d1b752afefa60a22f2680b82a21f5a7de66e60"
+  },
+  "comfy-kitchen": {
+    "url": "https://files.pythonhosted.org/packages/d6/52/4f720068c3262b87c476fcfd83f16244b2af3eef5494ebb046c7d94c2eba/comfy_kitchen-0.2.44-cp312-abi3-win_amd64.whl",
+    "size": 89937996,
+    "sha256": "1179bb0f5710ff9c98841a3c7066245ca68726cd3cd45738a60e0f454478c75c"
+  },
+  "PyYAML": {
+    "url": "https://files.pythonhosted.org/packages/53/e8/1f393fa258c0f26d284e8d511b928106754871d2b62a1bb3365aaf220540/pyyaml-6.0.5-cp312-cp312-win_amd64.whl",
+    "size": 154977,
+    "sha256": "f570b8a68c24563f835c398a63114daabc93edac6d96500018bf944ebe6b3e17"
+  },
+  "cpu": {
+    "url": "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.0%2Bcpu-cp312-cp312-win_amd64.whl",
+    "sha256": "7fa995dff29396950418ced2f21c9bfee8b7b71e9e324a18a4b0489be762dd07",
+    "size": 1376907
+  },
+  "cu130": {
+    "url": "https://download-r2.pytorch.org/whl/cu130/torchvision-0.29.0%2Bcu130-cp312-cp312-win_amd64.whl",
+    "sha256": "b33bbcaef5227b66de396163b7a8fb4d444072ffcc4d672774c7368db8f3a52a",
+    "size": 6405845
+  }
+}
