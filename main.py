@@ -30,6 +30,12 @@ if __name__ == "__main__":
             _env_rc = 1
         _sys.exit(_env_rc)
 
+    # Keep Torch's default account-named cache out of the working directory
+    # even when Python falls back to it for temporary files.
+    if not _os.environ.get("TORCHINDUCTOR_CACHE_DIR"):
+        _os.environ["TORCHINDUCTOR_CACHE_DIR"] = _os.path.join(
+            _os.path.dirname(_os.path.abspath(__file__)), ".cache", "torchinductor")
+
     # Fix for linux
     import multiprocessing
     multiprocessing.set_start_method("spawn")

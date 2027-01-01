@@ -76,6 +76,8 @@ model/
 *.dfm
 *.pt
 *.pth
+*.safetensors
+*.tflite
 *.engine
 *.torchscript
 pretrained/
@@ -86,17 +88,20 @@ pretrain_faces/
 # Host-local, never tracked, never redistributed: the documented
 # user-managed location for a generic (pretrained) XSeg model consumed
 # by the curated xseg-apply-generic-masks-* launchers (see their
-# headers and the Phase-13 state doc). The repository never bundles,
-# downloads, or redistributes model bytes. The rule is deliberately
-# narrow (root-anchored, that location only): any other resources/
-# content, metadata, or manifests stay visible to Git.
+# headers and the Phase-13 state doc). XSeg weights are supplied by
+# the operator. Keep unrelated resources and manifests visible to Git.
 /resources/xseg_generic_model/
+
+# Local mask engines, their optional dependencies, proposals and undo data
+/resources/auto_mask/
+.*.mask-review.sqlite3*
 
 # --- Caches ---
 .cache/
 .nvidia/
 nv_cache/
 torchinductor/
+torchinductor_*/
 .pytest-tmp/
 *.tmp
 
