@@ -89,11 +89,15 @@ def workflows():
     }
 
 
+def prepare_workspace():
+    for name in ("data_src/aligned", "data_dst/aligned", "model"):
+        (Path("workspace") / name).mkdir(parents=True, exist_ok=True)
+
+
 def execute(action):
     if action == "init":
-        for name in ("data_src", "data_dst", "model"):
-            (Path("workspace") / name).mkdir(parents=True, exist_ok=True)
-        print(r"workspace\data_src    workspace\data_dst    workspace\model")
+        prepare_workspace()
+        print(r"workspace\data_src\aligned    workspace\data_dst\aligned    workspace\model")
     elif isinstance(action, Path):
         os.startfile(action)
     else:
@@ -109,6 +113,10 @@ def run():
         variant = json.loads(manifest.read_bytes())["canonical"]["variant"]
     except (OSError, ValueError, KeyError):
         variant = "unknown"
+    try:
+        prepare_workspace()
+    except OSError as error:
+        print(f"Could not prepare the workspace. Fix the folder and choose 1 to retry.\n{error}", file=sys.stderr)
     menus = workflows()
     status = 0
     while True:
