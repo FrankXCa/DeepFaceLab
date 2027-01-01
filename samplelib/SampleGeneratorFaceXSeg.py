@@ -99,8 +99,12 @@ class SampleGeneratorFaceXSeg(SampleGeneratorBase):
             if face_type == sample.face_type:
                 if w != resolution:
                     img = cv2.resize( img, (resolution, resolution), interpolation=cv2.INTER_LANCZOS4 )
+                if mask.shape[:2] != (resolution, resolution):
                     mask = cv2.resize( mask, (resolution, resolution), interpolation=cv2.INTER_LANCZOS4 )
             else:
+                # Landmark coordinates refer to the aligned image, even when the stored mask is smaller.
+                if mask.shape[:2] != (h, w):
+                    mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
                 mat = LandmarksProcessor.get_transform_mat (sample.landmarks, resolution, face_type)
                 img  = cv2.warpAffine( img,  mat, (resolution,resolution), borderMode=cv2.BORDER_CONSTANT, flags=cv2.INTER_LANCZOS4 )
                 mask = cv2.warpAffine( mask, mat, (resolution,resolution), borderMode=cv2.BORDER_CONSTANT, flags=cv2.INTER_LANCZOS4 )
