@@ -31,11 +31,11 @@ You can keep using the familiar `data_src`, `data_dst` and `model` folders.
    compatible CUDA driver, **2** for CPU only, or **0** to exit before downloading.
 3. Stay online while setup downloads Python, PyTorch and any missing video
    tools. Leave the window open until the workflow menu appears.
-4. In the workflow menu, enter **R** to check the environment. Choose **1**
-   to create the workspace and **F** to open it in Explorer.
+4. The workflow menu creates `workspace\` and its folders automatically.
+   Enter **R** to check the environment and **F** to open the workspace in Explorer.
 
 Subsequent launches open the workflow menu directly. In this menu, **1**
-always prepares the workspace and keeps existing files. See
+restores missing folders and keeps existing files. See
 [Installation](doc/INSTALLATION.md) to switch runtimes or set up offline.
 
 <p align="right"><a href="#deepfacelab-pytorch-fork">Back to top</a></p>
@@ -110,7 +110,15 @@ and the [individual batch files](launchers/).
 | Quick96 | `6` → `3` | `7` → `3` | Unavailable |
 
 **XSeg** trains and applies segmentation masks from the **X** menu.
-The label editor requires a GUI runtime. See [model compatibility](doc/MODEL_COMPATIBILITY.md)
+To [preview and correct masks before training](doc/guides/AUTO_MASKS.md),
+choose **X → 14** for source or **X → 15** for destination. You can
+[combine pretrained models](doc/guides/AUTO_MASKS.md#combine-pretrained-models),
+[filter possible occlusions](doc/guides/AUTO_MASKS.md#find-possible-occlusions)
+and preview lip repairs. Refine individual masks with a brush or color bucket.
+On first use, [optional setup](doc/guides/AUTO_MASKS.md#optional-engines)
+can download the models or copy supported files you already have.
+Both the review window and label editor require a GUI runtime.
+See [model compatibility](doc/MODEL_COMPATIBILITY.md)
 before reusing an older checkpoint, and [tested configurations](doc/VALIDATION.md)
 for the scope of CPU and CUDA verification.
 

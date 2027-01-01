@@ -34,7 +34,8 @@ runtime, so you can work offline with local media and models.
 | `runtime\active-runtime.txt` | The launcher reads this file to select the runtime for this project. |
 | `tools\ffmpeg\` | Project-local FFmpeg and FFprobe, when needed for online setup. |
 | `.cache\portable-runtime\` | Download cache that setup can reuse. |
-| `workspace\` | Your project data. Create the missing folders with **1** in the workflow menu. |
+| `workspace\` | The workflow menu creates `data_src\aligned`, `data_dst\aligned` and `model` on startup. Press **F** to open the workspace or **1** to recreate missing folders. |
+| `resources\auto_mask\` | Only the [mask review window](guides/AUTO_MASKS.md#optional-engines) installs optional models and libraries here, after you confirm. |
 
 **Python.** Setup can use an existing CPython 3.11 or newer to build the
 runtime. If it cannot find one, Windows PowerShell and `tar.exe` prepare a

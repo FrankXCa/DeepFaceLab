@@ -7,8 +7,9 @@
 ### Why does pressing 1 open the workspace setup?
 
 The first launch asks which runtime to install. Once a runtime is active,
-the launcher opens the workflow menu. Here **1** creates missing workspace
-folders. Check the variant in the menu header. To change between CPU and
+the launcher opens the workflow menu and creates missing workspace folders.
+Here **1** repeats that step without replacing any files. Check the variant
+in the menu header. To change between CPU and
 CUDA, follow [Switch runtimes](INSTALLATION.md#switch-runtimes).
 
 ### Do I need Python, FFmpeg or FFprobe first?

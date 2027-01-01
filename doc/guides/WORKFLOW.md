@@ -14,7 +14,7 @@ Double-click `DeepFaceLab.bat`. After [first setup](../INSTALLATION.md),
 type a menu key and press **Enter**. Return to the menu after each task.
 In a sequence like `4` → `1`, choose **4** first, then **1** in the submenu.
 
-Choose **1** to create missing folders and **F** to open `workspace\`.
+The menu creates missing folders at startup. Choose **F** to open `workspace\`.
 Place the videos next to the folders with the same names.
 
 ```text
@@ -22,7 +22,9 @@ workspace/
 ├── data_src.mp4    Identity to learn
 ├── data_dst.mp4    Scene, expressions, timing and audio to keep
 ├── data_src/       Source frames
+│   └── aligned/    Extracted source faces
 ├── data_dst/       Destination frames
+│   └── aligned/    Extracted destination faces
 └── model/          Training checkpoints
 ```
 
@@ -99,6 +101,23 @@ Open **X**. With a GUI runtime, draw labels on representative aligned faces,
 train XSeg with **1**, then apply the trained masks to the desired set.
 You can also use [separate generic weights](../MODEL_COMPATIBILITY.md#optional-model-data).
 
+To make drafts without training XSeg, open [auto mask review](AUTO_MASKS.md).
+The default [Selfie + SAM 3.1](AUTO_MASKS.md#combine-pretrained-models)
+asks before downloading missing components. Choose GrabCut to work
+without extra model files.
+Choose **Generate new** and inspect the overlays.
+Hover over a result in the [Generation column](AUTO_MASKS.md#read-the-generation-column)
+for details. **Done** means the generated mask matches the previous draft.
+Look for **Applied** under **Status** to confirm a saved mask.
+[Filter for possible occlusions](AUTO_MASKS.md#find-possible-occlusions)
+to check eyes behind glasses and objects crossing the face. Compare optional
+[lip repairs](AUTO_MASKS.md#compare-lip-suggestions) or use the
+[brush or color bucket](AUTO_MASKS.md#correct-a-mask) to correct a draft.
+Use **Apply ready** for **Batch ready** drafts or **Apply all drafts** to
+include **Check first** as well. Both actions span the entire folder.
+Use **Apply selected** to confirm one face at a time.
+Existing masks and manual labels are protected by default.
+
 | Action in the XSeg menu | Source | Destination |
 | --- | --- | --- |
 | Edit manual labels | `2` | `8` |
@@ -107,8 +126,9 @@ You can also use [separate generic weights](../MODEL_COMPATIBILITY.md#optional-m
 | Copy labeled faces to the sibling `aligned_xseg\` folder | `5` | `11` |
 | Remove applied masks | `6` | `12` |
 | Delete manual labels | `7` | `13` |
+| Generate, review, correct and undo masks | `14` | `15` |
 
-Manual labels are your annotations. Applied masks are predictions stored
+Manual labels are your polygons. Applied masks are raster masks stored
 in the aligned images. Back up the images before removing either. When
 fetching labeled faces, answer **n** to keep the originals.
 
