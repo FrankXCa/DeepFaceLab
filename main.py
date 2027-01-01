@@ -415,6 +415,38 @@ if __name__ == "__main__":
 
     p.set_defaults (func=process_xsegeditor)
   
+    p = xseg_parser.add_parser("auto", help="Preview, apply and undo automatic masks.")
+    p.add_argument("--input-dir", required=True, action=fixPathAction, dest="input_dir",
+                   help="Folder of trusted, loose aligned .jpg faces.")
+    p.add_argument("--status", action="store_true", help="Report review counts without opening the window.")
+
+    def process_auto_masks(arguments):
+        global exit_code
+        import sqlite3
+        from mainscripts.MaskReview import Folder, summary
+
+        path = Path(arguments.input_dir)
+        try:
+            with Folder(path) as folder:
+                if arguments.status:
+                    print(summary(folder.scan()))
+                    return
+        except (OSError, ValueError, sqlite3.Error) as error:
+            print(f"Auto masks: {error}", file=sys.stderr)
+            exit_code = 1
+            return
+        try:
+            from mainscripts import MaskReviewUI
+        except ModuleNotFoundError as error:
+            if error.name != "PyQt5":
+                raise
+            print("Auto masks requires a GUI runtime. Select cpu-gui or cuda-gui and rerun.", file=sys.stderr)
+            exit_code = 1
+            return
+        exit_code = MaskReviewUI.start(path)
+
+    p.set_defaults(func=process_auto_masks)
+
     p = xseg_parser.add_parser( "apply", help="Apply trained XSeg model to the extracted faces.")
 
     def process_xsegapply(arguments):

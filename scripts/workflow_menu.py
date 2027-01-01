@@ -59,6 +59,10 @@ def workflows():
             (f"{side} / Remove applied masks", batch(f"xseg-remove-applied-masks-{side}")),
             (f"{side} / Delete manual labels", batch(f"xseg-remove-labels-{side}")),
         ])
+    for side in ("src", "dst"):
+        aligned = f"workspace\\data_{side}\\aligned"
+        xseg.append((f"{side} / Generate and review auto masks",
+                     batch("dfl", "xseg", "auto", "--input-dir", aligned)))
     models = ("SAEHD", "AMP", "Quick96")
     return {
         "1": ("Prepare workspace and keep existing files", "init"),
